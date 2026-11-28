@@ -2,6 +2,7 @@ import { Context } from './context.ts';
 import { EMPTY_HOST, dirname } from './host.ts';
 import { loadProgram, createCompileCache } from './include.ts';
 import { buildCommentMap } from './comments.ts';
+import { layoutThreads } from './layout.ts';
 import { makeAsset } from './assets.ts';
 import { diagnoseEntryRisks } from './entry-risks.ts';
 import { verifyEntryProject } from './verify.ts';
@@ -725,12 +726,8 @@ function compileObjects(ctx: Context) {
     ctx.locals = object.locals;
     ctx.funcScope = null;
 
-    let row = 0;
     const defaults = compileBrushDefaults(object, ctx);
     if (defaults) {
-      defaults[0].x = 50;
-      defaults[0].y = 30;
-      row += 1;
       object.script.push(defaults);
     }
     for (const member of object.node.body) {
@@ -738,11 +735,9 @@ function compileObjects(ctx: Context) {
       const thread = compileEvent(member, ctx);
       if (!thread) continue;
       ctx.applyComment(member, thread[0]);
-      thread[0].x = 50;
-      thread[0].y = 30 + row * 260;
-      row += 1;
       object.script.push(thread);
     }
+    layoutThreads(object.script);
     ctx.object = null;
     ctx.locals = new Map();
   }

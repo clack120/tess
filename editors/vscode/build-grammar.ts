@@ -2,37 +2,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BUILTIN_FUNCTIONS, OPTION_KEYWORDS, STATE_VALUES, OBJECT_PROPERTIES, TEXT_ONLY_PROPERTIES } from '@entropy/core/builtins';
 import { NAMED_COLORS } from '@entropy/core';
-import { KEYWORDS } from '@entropy/parser';
+import {
+  BUILTIN_FUNCTIONS, STATE_VALUES, commandWords, constantWords, controlWords, declarationWords,
+  decreaseIndent, eventWords, identifierPart, identifierPattern, increaseIndent,
+  modifierWords, operatorWords, propertyWords, storageWords,
+} from '../syntax.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const word = (list: Iterable<string>) =>
+  `(?<!${identifierPart})(?:${[...list].sort((a, b) => b.length - a.length).join('|')})(?!${identifierPart})`;
 
-const keywords = new Set(KEYWORDS);
-
-// Entropy identifiers include underscores and Unicode letters.
-const word = (list: Iterable<string>) => `(?<![A-Za-z0-9_])(?:${[...list].sort((a, b) => b.length - a.length).join('|')})(?![A-Za-z0-9_])`;
-
-const DECLARATION = ['project', 'scene', 'object', 'text', 'table', 'function', 'use', 'useobject', 'usetext', 'var', 'list'];
-const STORAGE = ['shared', 'realtime'];
-const MODIFIER = ['as', 'force', 'id', 'default'];
-const CONTROL = ['if', 'else', 'switch', 'case', 'default', 'end', 'then', 'do', 'repeat', 'for', 'while', 'until', 'forever',
-  'wait', 'break', 'continue', 'skip', 'restart', 'stop', 'return'];
-const EVENT = ['when', 'cloned', 'signal', 'click', 'stage', 'key', 'start'];
-const OPERATOR_WORDS = ['and', 'or', 'not', 'in', 'at', 'to', 'from', 'for', 'up'];
-const CONSTANTS = ['true', 'false', 'transparent', 'next', 'prev', 'back', 'front', 'first', 'last',
-  'all', 'this', 'me', 'them', 'other', 'free', 'vertical', 'none', ...OPTION_KEYWORDS];
-
-const PROPERTIES = [...new Set([...OBJECT_PROPERTIES, ...TEXT_ONLY_PROPERTIES])];
-
-// Match the lexer: a color must end at a word boundary.
-const COLOR_NAMES = Object.keys(NAMED_COLORS).sort((a, b) => b.length - a.length).join('|');
-const COLOR_BODY = `(?:[0-9a-fA-F]+|(?i:${COLOR_NAMES}))(?![\\p{L}0-9_])`;
-
-// Property keywords take precedence over command keywords.
-const claimed = new Set([...DECLARATION, ...STORAGE, ...MODIFIER, ...CONTROL, ...EVENT,
-  ...OPERATOR_WORDS, ...CONSTANTS, ...PROPERTIES]);
-const COMMANDS = [...keywords].filter((keyword) => !claimed.has(keyword));
+const colorNames = Object.keys(NAMED_COLORS).sort((a, b) => b.length - a.length).join('|');
+const colorBody = `(?:[0-9a-fA-F]+|(?i:${colorNames}))(?!${identifierPart})`;
 
 const grammar = {
   $schema: 'https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json',
@@ -46,7 +28,7 @@ const grammar = {
     // A hex color starts with # but is not a comment.
     comment: {
       name: 'comment.line.number-sign.etp',
-      match: `#(?!${COLOR_BODY}).*$`,
+      match: `#(?!${colorBody}).*$`,
     },
     string: {
       name: 'string.quoted.double.etp',
@@ -56,27 +38,27 @@ const grammar = {
     },
     color: {
       name: 'constant.other.color.etp',
-      match: `#${COLOR_BODY}`,
+      match: `#${colorBody}`,
     },
     number: {
       name: 'constant.numeric.etp',
-      match: '(?<![A-Za-z0-9_])[0-9]+(\\.[0-9]+)?',
+      match: `(?<!${identifierPart})[0-9]+(?:\\.[0-9]+)?`,
     },
     declaration: {
       patterns: [
         {
-          match: `(${word(['function'])})\\s+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}]*)`,
+          match: `(${word(['function'])})\\s+(${identifierPattern})`,
           captures: { 1: { name: 'keyword.declaration.etp' }, 2: { name: 'entity.name.function.etp' } },
         },
         {
-          match: `(${word(['table'])})\\s+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}]*)`,
+          match: `(${word(['table'])})\\s+(${identifierPattern})`,
           captures: { 1: { name: 'keyword.declaration.etp' }, 2: { name: 'entity.name.type.etp' } },
         },
         {
-          match: `(${word(['var', 'list'])})\\s+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}]*)`,
+          match: `(${word(['var', 'list'])})\\s+(${identifierPattern})`,
           captures: { 1: { name: 'keyword.declaration.etp' }, 2: { name: 'variable.other.etp' } },
         },
-        { name: 'keyword.declaration.etp', match: word(DECLARATION) },
+        { name: 'keyword.declaration.etp', match: word(declarationWords) },
       ],
     },
     'function-call': {
@@ -86,20 +68,24 @@ const grammar = {
           match: `${word(BUILTIN_FUNCTIONS)}(?=\\s*\\()`,
         },
         {
-          match: '([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}]*)(?=\\s*\\()',
+          match: `(${identifierPattern})(?=\\s*\\()`,
           captures: { 1: { name: 'entity.name.function.etp' } },
         },
       ],
     },
     keyword: {
       patterns: [
-        { name: 'constant.language.etp', match: word(CONSTANTS) },
+        { name: 'constant.language.etp', match: word(constantWords) },
         { name: 'variable.language.etp', match: word(STATE_VALUES) },
-        { name: 'storage.modifier.etp', match: word([...STORAGE, ...MODIFIER]) },
-        { name: 'keyword.control.etp', match: word(CONTROL) },
-        { name: 'keyword.control.event.etp', match: word(EVENT) },
-        { name: 'support.variable.property.etp', match: word(PROPERTIES) },
-        { name: 'keyword.other.command.etp', match: word(COMMANDS) },
+        { name: 'storage.modifier.etp', match: `${word(storageWords)}(?=\\s+(?:var|list)\\b)` },
+        { name: 'storage.modifier.etp', match: `${word(['default'])}(?=\\s+costume\\b)` },
+        { name: 'keyword.control.etp', match: `${word(['default'])}(?=\\s*(?::|then\\b|do\\b))` },
+        { name: 'storage.modifier.etp', match: word(modifierWords.filter(word => word !== 'default')) },
+        { name: 'keyword.other.command.etp', match: word(['store']) },
+        { name: 'keyword.control.etp', match: word(controlWords) },
+        { name: 'keyword.control.event.etp', match: word(eventWords) },
+        { name: 'support.variable.property.etp', match: word(propertyWords) },
+        { name: 'keyword.other.command.etp', match: word(commandWords) },
       ],
     },
     operator: {
@@ -107,7 +93,7 @@ const grammar = {
         { name: 'keyword.operator.assignment.etp', match: '\\*\\*=|[+\\-*/%]=|=(?!=)' },
         { name: 'keyword.operator.comparison.etp', match: '==|!=|>=|<=|>|<' },
         { name: 'keyword.operator.arithmetic.etp', match: '\\*\\*|//|[+\\-*/%]' },
-        { name: 'keyword.operator.word.etp', match: word(OPERATOR_WORDS) },
+        { name: 'keyword.operator.word.etp', match: word(operatorWords) },
         { name: 'keyword.operator.optional.etp', match: '\\?' },
       ],
     },
@@ -121,7 +107,7 @@ const grammar = {
     },
     identifier: {
       name: 'variable.other.etp',
-      match: '[A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}]*',
+      match: identifierPattern,
     },
   },
 };
@@ -129,4 +115,22 @@ const grammar = {
 const out = path.join(here, 'syntaxes', 'entropy.tmLanguage.json');
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, `${JSON.stringify(grammar, null, 2)}\n`);
-console.log(`${path.relative(process.cwd(), out)} 만듦 — 키워드 ${keywords.size}개, 명령 ${COMMANDS.length}개`);
+const bracketPairs = [['[', ']'], ['(', ')']];
+const unicode = (pattern: string) => ({ pattern, flags: 'u' });
+const configuration = {
+  comments: { lineComment: '#' },
+  brackets: bracketPairs,
+  autoClosingPairs: [
+    ...bracketPairs.map(([open, close]) => ({ open, close })),
+    { open: '"', close: '"', notIn: ['string', 'comment'] },
+  ],
+  surroundingPairs: [...bracketPairs, ['"', '"']],
+  indentationRules: {
+    increaseIndentPattern: unicode(increaseIndent),
+    decreaseIndentPattern: unicode(decreaseIndent),
+  },
+  onEnterRules: [{ beforeText: unicode(increaseIndent), action: { indent: 'indent' } }],
+  wordPattern: unicode(identifierPattern),
+};
+fs.writeFileSync(path.join(here, 'language-configuration.json'), `${JSON.stringify(configuration, null, 2)}\n`);
+console.log(`Updated ${path.relative(process.cwd(), out)} and language configuration.`);

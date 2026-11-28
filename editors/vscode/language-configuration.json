@@ -1,21 +1,72 @@
 {
-  "comments": { "lineComment": "#" },
-  "brackets": [["[", "]"], ["(", ")"]],
-  "autoClosingPairs": [
-    { "open": "[", "close": "]" },
-    { "open": "(", "close": ")" },
-    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  "comments": {
+    "lineComment": "#"
+  },
+  "brackets": [
+    [
+      "[",
+      "]"
+    ],
+    [
+      "(",
+      ")"
+    ]
   ],
-  "surroundingPairs": [["[", "]"], ["(", ")"], ["\"", "\""]],
+  "autoClosingPairs": [
+    {
+      "open": "[",
+      "close": "]"
+    },
+    {
+      "open": "(",
+      "close": ")"
+    },
+    {
+      "open": "\"",
+      "close": "\"",
+      "notIn": [
+        "string",
+        "comment"
+      ]
+    }
+  ],
+  "surroundingPairs": [
+    [
+      "[",
+      "]"
+    ],
+    [
+      "(",
+      ")"
+    ],
+    [
+      "\"",
+      "\""
+    ]
+  ],
   "indentationRules": {
-    "increaseIndentPattern": "(^\\s*(project|scene|object|text|table|function|when|if|else|repeat|while|until|forever)\\b.*(:|\\bthen\\b|\\bdo\\b)\\s*$)",
-    "decreaseIndentPattern": "^\\s*(end|else)\\b"
+    "increaseIndentPattern": {
+      "pattern": "^\\s*(?:project|scene|object|text|table|function|when|if|else|case|default|repeat|for|while|until|forever)\\b(?:\"(?:[^\"\\\\]|\\\\.)*\"|#[\\p{L}0-9_]+|[^\"#])*(?::|\\bthen\\b|\\bdo\\b)\\s*(?:#.*)?$",
+      "flags": "u"
+    },
+    "decreaseIndentPattern": {
+      "pattern": "^\\s*(?:end\\b|(?:else|case|default)\\b.*(?::|\\bthen\\b|\\bdo\\b)\\s*(?:#.*)?$)",
+      "flags": "u"
+    }
   },
   "onEnterRules": [
     {
-      "beforeText": "^\\s*(if|else|repeat|while|until|forever|when|function|project|scene|object|text|table)\\b.*(:|\\bthen\\b|\\bdo\\b)\\s*$",
-      "action": { "indent": "indent" }
+      "beforeText": {
+        "pattern": "^\\s*(?:project|scene|object|text|table|function|when|if|else|case|default|repeat|for|while|until|forever)\\b(?:\"(?:[^\"\\\\]|\\\\.)*\"|#[\\p{L}0-9_]+|[^\"#])*(?::|\\bthen\\b|\\bdo\\b)\\s*(?:#.*)?$",
+        "flags": "u"
+      },
+      "action": {
+        "indent": "indent"
+      }
     }
   ],
-  "wordPattern": "[A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}]*"
+  "wordPattern": {
+    "pattern": "[\\p{L}_][\\p{L}0-9_]*",
+    "flags": "u"
+  }
 }

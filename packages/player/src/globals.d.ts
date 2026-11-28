@@ -47,6 +47,7 @@ declare global {
     entropyLayoutCanvas(): void;
     entropyHighlightBlock(blockId: string): void;
     entropySelectObjectById(id: string, instance?: number): void;
+    entropyOpenDetailedDebug(): void;
     entropyBlockDataById: Map<string, any>;
     entropyCollectParamIds(node: any, out?: string[]): string[];
     // Return null for unrelated errors; otherwise add the list name and length.

@@ -11,4 +11,5 @@ packages/extension/entropy-extension.crx
 packages/extension/entropy.user.js
 packages/extension/crx-key.pem
 editors/vscode/*.vsix
+editors/zed/dist/
 packages/painter/dist

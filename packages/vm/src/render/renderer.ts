@@ -577,6 +577,25 @@ export class PixiRenderer implements Renderer {
     }
   }
 
+  private inspectionQuad(entity: Entity): Float64Array {
+    const matrix = entity.worldMatrix(this.inspectionMatrix);
+    const corners = this.inspectionCorners;
+    const text = entity.type === 'textBox';
+    const offset = text && !entity.lineBreak ? (entity.textAlign === 1 ? entity.width / 2 : entity.textAlign === 2 ? -entity.width / 2 : 0) : 0;
+    const left = text ? offset - entity.width / 2 : 0;
+    const top = text ? -entity.height / 2 : 0;
+    const right = left + entity.width, bottom = top + entity.height;
+    corners[0] = matrix[0]! * left + matrix[2]! * top + matrix[4]!;
+    corners[1] = matrix[1]! * left + matrix[3]! * top + matrix[5]!;
+    corners[2] = matrix[0]! * right + matrix[2]! * top + matrix[4]!;
+    corners[3] = matrix[1]! * right + matrix[3]! * top + matrix[5]!;
+    corners[4] = matrix[0]! * right + matrix[2]! * bottom + matrix[4]!;
+    corners[5] = matrix[1]! * right + matrix[3]! * bottom + matrix[5]!;
+    corners[6] = matrix[0]! * left + matrix[2]! * bottom + matrix[4]!;
+    corners[7] = matrix[1]! * left + matrix[3]! * bottom + matrix[5]!;
+    return corners;
+  }
+
   private drawInspection(): void {
     const inspect = this.inspection;
     if (!inspect) return;
@@ -588,6 +607,11 @@ export class PixiRenderer implements Renderer {
       if (rect.x > stage.worldWidth || rect.y > stage.worldHeight
         || rect.x + rect.width < 0 || rect.y + rect.height < 0) return null;
       return rect;
+    };
+    const traceQuad = (graphics: Graphics, coordinates: Float64Array, at = 0) => {
+      graphics.moveTo(coordinates[at]!, coordinates[at + 1]!);
+      for (let point = at + 2; point < at + 8; point += 2) graphics.lineTo(coordinates[point]!, coordinates[point + 1]!);
+      graphics.closePath();
     };
     const now = performance.now();
     // Whole-scene boxes update at up to 30 Hz; one hovered target follows each rendered frame.
@@ -602,9 +626,7 @@ export class PixiRenderer implements Renderer {
         if (clone) cloneCount++; else originalCount++;
       };
       const drawRotated = (values: Float64Array, at: number) => {
-        inspect.rotated.moveTo(values[at]!, values[at + 1]!);
-        for (let i = 2; i < 8; i += 2) inspect.rotated.lineTo(values[at + i]!, values[at + i + 1]!);
-        inspect.rotated.closePath();
+        traceQuad(inspect.rotated, values, at);
         rotatedCount++;
       };
       const redraw = () => {
@@ -629,18 +651,7 @@ export class PixiRenderer implements Renderer {
           const width = Math.max(1, rect.width), height = Math.max(1, rect.height);
           const rotated = Number.isFinite(entity.rotation) && Math.abs(Math.sin(entity.rotation * Math.PI / 90)) > 1e-10;
           const flags = Number(rotated) | (entity.isClone ? 2 : 0);
-          const corners = this.inspectionCorners;
-          if (rotated) {
-            const m = entity.worldMatrix(this.inspectionMatrix);
-            const text = entity.type === 'textBox';
-            const offset = text && !entity.lineBreak ? (entity.textAlign === 1 ? entity.width / 2 : entity.textAlign === 2 ? -entity.width / 2 : 0) : 0;
-            const left = text ? offset - entity.width / 2 : 0, top = text ? -entity.height / 2 : 0;
-            const right = left + entity.width, bottom = top + entity.height;
-            corners[0] = m[0]! * left + m[2]! * top + m[4]!; corners[1] = m[1]! * left + m[3]! * top + m[5]!;
-            corners[2] = m[0]! * right + m[2]! * top + m[4]!; corners[3] = m[1]! * right + m[3]! * top + m[5]!;
-            corners[4] = m[0]! * right + m[2]! * bottom + m[4]!; corners[5] = m[1]! * right + m[3]! * bottom + m[5]!;
-            corners[6] = m[0]! * left + m[2]! * bottom + m[4]!; corners[7] = m[1]! * left + m[3]! * bottom + m[5]!;
-          }
+          const corners = rotated ? this.inspectionQuad(entity) : this.inspectionCorners;
           if (!changed && (count >= inspect.count || inspect.rectangles[at] !== rect.x || inspect.rectangles[at + 1] !== rect.y
             || inspect.rectangles[at + 2] !== width || inspect.rectangles[at + 3] !== height
             || inspect.rectangles[at + 4] !== flags
@@ -666,13 +677,17 @@ export class PixiRenderer implements Renderer {
       inspect.count = count;
     }
     inspect.highlight.clear();
-    if (inspect.entity && this.views.has(inspect.entity)) {
-      const rect = boundsOf(inspect.entity);
-      if (rect) {
-        inspect.highlight.rect(rect.x, rect.y, Math.max(1, rect.width), Math.max(1, rect.height));
-        inspect.highlight.fill({ color: 0xff4fa3, alpha: 0.2 });
-        inspect.highlight.stroke({ color: 0xff4fa3, width: 2, alpha: inspect.entity.visible ? 0.9 : 0.35 });
-      }
+    const entity = inspect.entity;
+    if (entity && this.views.has(entity) && boundsOf(entity)) {
+      const outline = inspect.highlight;
+      const color = 0xff4fa3;
+      const alpha = entity.visible ? 0.95 : 0.45;
+      traceQuad(outline, this.inspectionQuad(entity));
+      outline.stroke({ color, width: 1.5, alpha });
+      const x = entity.x * stage.scale + stage.worldWidth / 2;
+      const y = -entity.y * stage.scale + stage.worldHeight / 2;
+      outline.moveTo(x - 3, y).lineTo(x + 3, y).moveTo(x, y - 3).lineTo(x, y + 3);
+      outline.stroke({ color, width: 1, alpha });
     }
   }
 
@@ -849,6 +864,7 @@ export class PixiRenderer implements Renderer {
     for (const [id, layer] of this.sceneLayers) {
       layer.visible = id === sceneId;
     }
+    if (this.inspection) this.inspection.at = -Infinity;
     // Inactive scenes may never have loaded their first costume in an editor.
     // Refresh even static backgrounds when their layer becomes visible.
     for (const [entity] of this.views) if (entity.target.sceneId === sceneId) entity.dirty = true;

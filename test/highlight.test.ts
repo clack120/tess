@@ -84,6 +84,8 @@ test('테이블 선언과 이름을 나눠 칠한다', () => {
 test('저장 범위와 선언 수식어를 칠한다', () => {
   assert.match(scopeOf('shared var 최고기록 = 0', 'shared'), /^storage\.modifier/);
   assert.match(scopeOf('realtime var 접속자수 = 0', 'realtime'), /^storage\.modifier/);
+  assert.match(scopeOf('store list 순위 = []', 'store'), /^storage\.modifier/);
+  assert.match(scopeOf('store "slot" = 점수', 'store'), /^keyword\.other\.command/);
   assert.match(scopeOf('shared list 명예 as "명예의 전당" = []', 'as'), /^storage\.modifier/);
   assert.match(scopeOf('  default costume 기본 "cat.png"', 'default'), /^storage\.modifier/);
   assert.match(scopeOf('  costume 기본 "cat.png" force id "abc"', 'force'), /^storage\.modifier/);
@@ -99,6 +101,9 @@ test('속성 이름을 겸하는 키워드는 속성으로 칠한다', () => {
 
 test('흐름·이벤트·명령 키워드를 갈래별로 칠한다', () => {
   assert.match(scopeOf('  if 점수 > 10:', 'if'), /^keyword\.control/);
+  assert.match(scopeOf('case 1, 2:', 'case'), /^keyword\.control/);
+  assert.match(scopeOf('default:', 'default'), /^keyword\.control/);
+  assert.match(scopeOf('  if점수 = 10', 'if점수'), /^variable\.other/);
   assert.match(scopeOf('  end', 'end'), /^keyword\.control/);
   assert.match(scopeOf('when start do', 'when'), /^keyword\.control\.event/);
   assert.match(scopeOf('  forward 10', 'forward'), /^keyword\.other\.command/);

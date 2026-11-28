@@ -27,12 +27,12 @@ body {
   display: flex; flex-direction: column; background: #14161a; color: #e8eaed;
   font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', 'Noto Sans KR', sans-serif;
 }
-header {
+body > header {
   display: flex; align-items: center; gap: 10px; padding: 8px 12px; flex-wrap: wrap;
   background: #1c1f24; border-bottom: 1px solid #2b2f36;
   box-sizing: border-box; padding-right: calc(12px + var(--debug-panel-width));
 }
-header .title { font-weight: 600; margin-right: auto; }
+body > header .title { font-weight: 600; margin-right: auto; }
 button {
   font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid #3a3f47;
   background: #23272e; color: inherit; cursor: pointer;
@@ -50,6 +50,24 @@ main {
   flex: 1; display: grid; min-height: 0;
   padding: 12px calc(12px + var(--debug-panel-width)) 34px 12px;
   transition: padding-right .15s ease-out;
+}
+#inspector-dock { display: none; min-width: 0; min-height: 0; }
+#inspector-dock:has(> .entropy-inspector:not([hidden])) { display: block; }
+main:has(#inspector-dock > .entropy-inspector:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) clamp(315px, 38vw, 560px); gap: 12px;
+}
+#inspector-dock > .entropy-inspector { height: 100%; max-height: 100%; min-height: 0; margin: 0; }
+.entropy-inspector {
+  --inspector-scheme: dark; --inspector-surface: #1c2027; --inspector-text: #edf1f6;
+  --inspector-muted: #abb3bf; --inspector-accent: #ff91c2; --inspector-line: #ffffff22;
+  --inspector-soft: #ff91c21a;
+}
+@media (max-width: 850px) {
+  main:has(#inspector-dock > .entropy-inspector:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, min(47vh, 340px));
+    row-gap: 26px;
+  }
 }
 #stage { min-width: 0; min-height: 0; position: relative; }
 #entropy-cover {
@@ -139,21 +157,22 @@ ${fonts}
     <button id="stage-apply">적용</button>
     <button id="stage-reset">480×270</button>
   </label>
-  <button id="debug-toggle" class="debug-toggle-btn" type="button">
+  <button id="inspector-toggle" class="debug-toggle-btn" type="button" disabled>
     디버그 <span id="debug-badge" class="badge" hidden>0</span>
   </button>
 </header>
 <main>
   <div id="stage">
-    <div id="entropy-cover">
+    <div id="entropy-cover" class="entropy-cover">
       <button id="entropy-start" type="button" title="시작하기" aria-label="시작하기" disabled>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.6 3.1 12.9 8l-8.3 4.9Z"/></svg>
       </button>
     </div>
   </div>
+  <div id="inspector-dock"></div>
 </main>
 <div id="entropy-error"></div>
-<aside id="debug-panel" aria-hidden="true"></aside>
+<aside id="debug-panel" aria-hidden="true" data-shared-inspector></aside>
 
 <script>
 // Buffer early errors until the debug module loads.
@@ -183,6 +202,7 @@ ${fonts}
   window.entropyHighlightBlock = () => {};
   window.entropyRenderProjectDebug = () => {};
   window.entropyPatchEnvironmentBlocks = () => {};
+  window.entropyOpenDetailedDebug = () => {};
 })();
 </script>
 <script type="module" src="${DEBUG_UI_PATH}"></script>
@@ -190,6 +210,7 @@ ${fonts}
 import { boot } from '/vm/web/boot.ts';
 import { formatVmError } from '/vm/runtime/diagnostics.ts';
 import { makeVmRuntime } from '/vm/web/debug.ts';
+import { mountInspector } from '/vm/web/inspector.ts';
 
 const config = ${config};
 const errorBox = document.getElementById('entropy-error');
@@ -241,9 +262,10 @@ try {
   const cover = document.getElementById('entropy-cover');
   const coverStart = document.getElementById('entropy-start');
   runButtonEarly.disabled = true;
+  const stageHost = document.getElementById('stage');
   const handle = await boot({
     project,
-    container: document.getElementById('stage'),
+    container: stageHost,
     quality: config.quality,
     fps: config.fps ?? undefined,
     showStats: config.showStats,
@@ -260,7 +282,20 @@ try {
   window.entropyPatchEnvironmentBlocks();
   window.entropyLayoutCanvas();
   reportVmErrors(handle, sourceMap);
-  document.getElementById('stage').addEventListener('contextmenu', (event) => {
+  const inspector = mountInspector(stageHost, handle, {
+    dock: () => document.getElementById('inspector-dock'),
+    details: entity => {
+      if (entity && window.entropySelectObjectById) {
+        const instance = entity.isClone ? entity.target.clones.indexOf(entity) + 1 : 0;
+        window.entropySelectObjectById(entity.target.id, instance);
+      } else window.entropyOpenDetailedDebug();
+    },
+  });
+  const inspectorToggle = document.getElementById('inspector-toggle');
+  inspectorToggle.disabled = false;
+  inspectorToggle.onclick = () => inspector.toggle();
+  window.addEventListener('pagehide', event => { if (!event.persisted) inspector.dispose(); });
+  stageHost.addEventListener('contextmenu', (event) => {
     if (event.target.closest?.('input, textarea, select, button, .entropy-diagnostics')) return;
     event.preventDefault();
     handle.inspect();

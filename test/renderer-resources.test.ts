@@ -217,6 +217,7 @@ test('inspection follows rotated object corners even when the enclosing bounds s
   context.entityBounds = (entity: any, out: any) => Object.assign(out, entity.rect);
   const renderer = create();
   const paths: number[][] = [];
+  const selected: number[][] = [];
   let clears = 0;
   const bounds = { clear() {}, rect() {}, stroke() {} };
   const clones = { clear() {}, rect() {}, stroke() {} };
@@ -226,7 +227,12 @@ test('inspection follows rotated object corners even when the enclosing bounds s
     lineTo(x: number, y: number) { paths[paths.length - 1]!.push(x, y); },
     closePath() {}, stroke() {},
   };
-  const highlight = { clear() {}, rect() {}, fill() {}, stroke() {} };
+  const highlight = {
+    clear() { selected.length = 0; },
+    moveTo(x: number, y: number) { selected.push([x, y]); return this; },
+    lineTo(x: number, y: number) { selected.at(-1)!.push(x, y); return this; },
+    closePath() {}, stroke() {},
+  };
   renderer.inspection = { entity: null, bounds, clones, rotated, highlight, all: true, at: -Infinity, rectangles: new Float64Array(0), count: 0 };
   renderer.sceneLayers.set('scene', { visible: true });
   let matrix = [1, 1, -1, 1, 50, 20];
@@ -243,6 +249,14 @@ test('inspection follows rotated object corners even when the enclosing bounds s
   tick(); assert.deepEqual(paths, [[20, 20, 30, 10, 50, 30, 40, 40]]);
   entity.rotation = 90; tick(); assert.deepEqual(paths, []);
   tick(); assert.equal(clears, 4);
+  Object.assign(entity, { x: 4, y: 7, rotation: -45 });
+  renderer.inspection.all = false;
+  renderer.inspection.entity = entity;
+  tick();
+  assert.deepEqual(selected, [[20, 20, 30, 10, 50, 30, 40, 40], [321, 173, 327, 173], [324, 170, 324, 176]]);
+  renderer.setScene('other');
+  renderer.drawInspection();
+  assert.deepEqual(selected, []);
 });
 
 test('inspection separates original and clone bounds and updates their cached styles', () => {

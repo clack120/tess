@@ -60,6 +60,7 @@ let exportingEntry: Editor | null = null;
 let wrappedExport: Editor['exportProject'] | null = null;
 let restoreExport: (() => void) | null = null;
 let originalExport: Editor['exportProject'] | null = null;
+let nativeArchiveExport: { requestCopy: boolean; work?: EntryWork } | null = null;
 let soundEditor: unknown = null;
 let restoreSound: (() => void) | null = null;
 const incompatible = new WeakSet<Editor>();
@@ -83,6 +84,11 @@ function observeExport(entry: Editor | undefined): void {
   const original = entry.exportProject;
   const compactionCache = new Map();
   const observed = function(this: Editor, ...args: unknown[]) {
+    if (nativeArchiveExport) {
+      const work = Reflect.apply(original, this, args) as EntryWork | false;
+      if (work && args.length && nativeArchiveExport.requestCopy) nativeArchiveExport.work = work;
+      return work;
+    }
     if (active?.live && attached === entry) return active.live.work;
     if (stopping?.entry === entry && stopping.live) return stopping.live.work;
     let work = Reflect.apply(original, this, args) as EntryWork | false;
@@ -602,7 +608,11 @@ installLocalDownload(async (signal, progress) => {
   const work = await exportNativeProject(entry, exportingEntry === entry && originalExport ? originalExport : entry.exportProject, signal, progress);
   if (revision !== editRevision) throw new Error('준비 중 작품이 변경되었습니다. 다시 저장해주세요.');
   return work;
-}, () => settings.enabled);
+}, () => settings.enabled, (action, requestCopy) => {
+  const exportState: NonNullable<typeof nativeArchiveExport> = { requestCopy };
+  nativeArchiveExport = exportState;
+  try { action.click(); return exportState.work; } finally { nativeArchiveExport = null; }
+});
 
 window.addEventListener('message', event => {
   if (event.source !== window || event.data?.__entropy !== 'editor-settings') return;

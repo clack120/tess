@@ -30,6 +30,7 @@ function parseEntryBlockData(value: any): any[][] {
 }
 
 const panel = document.getElementById("debug-panel")!;
+const usesSharedInspector = panel.hasAttribute("data-shared-inspector");
 
 let scheduled = false;
 
@@ -197,6 +198,7 @@ const entryRuntime = {
   hitTest(_entity: any, _x: number, _y: number): boolean | null {
     return null;
   },
+  currentSceneId: () => window.Entry?.scene?.selectedScene?.id ?? null,
   // Other scenes remain visible in memory, so filter picks to the current scene.
   currentObjects(): any[] {
     const container = window.Entry && Entry.container;
@@ -1292,7 +1294,10 @@ function objectInfoRows() {
 }
 
 function ObjectsTab() {
-  const suffix = state.currentName
+  const sceneId = usesSharedInspector ? rt().currentSceneId() : null;
+  const currentScene = state.scenes.find((scene: any) => scene.id === sceneId);
+  const onCurrentScene = sceneId === null || currentScene?.objects.some((object: any) => object.id === state.currentId);
+  const suffix = onCurrentScene && state.currentName
     ? "— " + state.currentName +
       (state.currentInstance > 0 ? " · 클론 " + state.currentInstance : "")
     : "";
@@ -1321,7 +1326,7 @@ function ObjectsTab() {
                     "바로가기",
                   ),
                 ]),
-                h(
+                (sceneId === null || scene.id === sceneId) && h(
                   "ul",
                   { class: "debug-object-list" },
                   scene.objects.length === 0
@@ -1370,13 +1375,13 @@ function ObjectsTab() {
       body: h(
         "div",
         { id: "object-info" },
-        h("ul", { class: "debug-rows" }, objectInfoRows()),
+        h("ul", { class: "debug-rows" }, onCurrentScene ? objectInfoRows() : [emptyRow("오브젝트를 선택하세요.")]),
       ),
     },
     {
       id: "objects-blocks",
       title: ["컴파일된 블록 ", h("span", { id: "block-object-name" }, suffix)],
-      body: h("div", { id: "block-tree" }, blockTree()),
+      body: h("div", { id: "block-tree" }, onCurrentScene ? blockTree() : null),
     },
   ]);
 }
@@ -1402,9 +1407,7 @@ function ErrorsTab() {
         "div",
         { id: "error-log" },
         state.errors.length === 0
-          ? empty(
-              "아직 오류가 없습니다. entryjs 가 실행 중 panic 을 내면 여기와 이 서버를 띄운 터미널에 같이 찍힙니다.",
-            )
+          ? empty("기록된 오류가 없습니다.")
           : state.errors.map((error: any, index: number) =>
               h(
                 "details",
@@ -1498,6 +1501,7 @@ function Panel() {
         {
           id: "inspect-btn",
           type: "button",
+          hidden: usesSharedInspector,
           class: "debug-inspect" + (state.inspecting ? " active" : ""),
           "aria-pressed": state.inspecting ? "true" : "false",
           "aria-label": "무대에서 오브젝트 고르기",
@@ -1572,11 +1576,12 @@ function Panel() {
 
 render(h(Panel, null), panel);
 
-const toggleBtn = document.getElementById("debug-toggle")!;
+const toggleBtn = document.getElementById("debug-toggle");
 const badge = document.getElementById("debug-badge")!;
-toggleBtn.addEventListener("click", () =>
+toggleBtn?.addEventListener("click", () =>
   state.open ? closePanel() : openPanel(),
 );
+window.entropyOpenDetailedDebug = () => openPanel();
 
 window.entropyDebugSink((item) => {
   state.errors.unshift({
@@ -1878,7 +1883,7 @@ function objectAtPoint(clientX: number, clientY: number) {
 let stagePicksArmed = false;
 
 window.entropyWatchStagePicks = function watchStagePicks() {
-  if (stagePicksArmed) return;
+  if (stagePicksArmed || usesSharedInspector) return;
   stagePicksArmed = true;
 
   // Check the tool's current state for each event so stale selection cannot intercept input.

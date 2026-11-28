@@ -1,25 +1,26 @@
 /** Reads the current Entry account for the ID and nickname blocks. */
 import type { EntryUser } from '../../../vm/src/runtime/engine.ts';
 
-interface AccountState {
+interface EntryPageState {
   common?: {
-    user?: { username?: unknown; nickname?: unknown } | null;
+    user?: { id?: unknown; username?: unknown; nickname?: unknown } | null;
   };
+  workspace?: { project?: { id?: string; name?: string; parent?: { id?: string } | null } };
 }
 
 interface NextPayload {
-  props?: { pageProps?: { initialState?: AccountState } };
+  props?: { pageProps?: { initialState?: EntryPageState | string } };
 }
 
 interface ReactNode {
   child?: ReactNode | null;
   sibling?: ReactNode | null;
   stateNode?: { current?: ReactNode };
-  memoizedProps?: { store?: { getState?: () => AccountState } };
+  memoizedProps?: { store?: { getState?: () => EntryPageState } };
 }
 
 /** Finds the page's Redux state through its mounted React provider. */
-function liveState(): AccountState | undefined {
+function liveState(): EntryPageState | undefined {
   const root = document.getElementById('__next') as (HTMLElement & {
     _reactRootContainer?: { _internalRoot?: { current?: ReactNode } };
     [key: string]: unknown;
@@ -45,9 +46,9 @@ function liveState(): AccountState | undefined {
   return undefined;
 }
 
-/** Uses live account state, with the server payload as a pre-hydration fallback. */
-export function signedInUser(): EntryUser | null {
-  let state: AccountState | undefined;
+/** Uses live page state, with the server payload as a pre-hydration fallback. */
+export function readEntryPageState(): EntryPageState | undefined {
+  let state: EntryPageState | undefined;
   try {
     state = liveState();
   } catch {
@@ -55,14 +56,19 @@ export function signedInUser(): EntryUser | null {
   }
   if (!state) {
     const payload = document.getElementById('__NEXT_DATA__')?.textContent;
-    if (!payload) return null;
+    if (!payload) return undefined;
     try {
-      state = (JSON.parse(payload) as NextPayload | null)?.props?.pageProps?.initialState;
+      const initial = (JSON.parse(payload) as NextPayload | null)?.props?.pageProps?.initialState;
+      state = typeof initial === 'string' ? JSON.parse(initial) : initial;
     } catch {
-      return null;
+      return undefined;
     }
   }
-  const user = state?.common?.user;
+  return state;
+}
+
+export function signedInUser(): EntryUser | null {
+  const user = readEntryPageState()?.common?.user;
   if (!user) return null;
   const id = typeof user.username === 'string' ? user.username : '';
   const nickname = typeof user.nickname === 'string' ? user.nickname : '';

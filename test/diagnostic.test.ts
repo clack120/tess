@@ -262,6 +262,19 @@ end`);
 end`);
   assert.ok(explicitStart.warnings.every(item => item.code !== 'W0005'));
 
+  const aliasedStart = compileProject(`scene "first_alias":
+  name "첫 장면"
+  object "o":
+    when start do
+      jump "first_alias"
+    end
+    when scene start do
+      say 1
+    end
+  end
+end`);
+  assert.ok(aliasedStart.warnings.every(item => item.code !== 'W0005'));
+
   const conditionalStart = compileProject(`scene "first":
   object "o":
     when start do

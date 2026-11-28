@@ -43,10 +43,17 @@ bun entropy run examples/all_blocks.etp --entry
 
 되돌리기 경고나 원본과의 차이가 있으면 왕복 검사는 실패합니다. 원본 대조와 소스 안정성은 실제 실행 동등성과 구분합니다.
 
+공개 작품은 `bun entropy download <작품 URL|ID> --server -o work.ent`로 받을 수 있습니다. `--local`을 지정하면 파일을 직접 조립합니다.
+
 ## 실행기와 확장
 
 - `bun run entropy-vm run <작품.ent|작품.etp>` 는 Entropy 실행기로 작품을 띄웁니다.
 - [`packages/extension`](./packages/extension/README.md) 은 playentry.org 작품 페이지의 실행기를 Entropy로 바꾸는 브라우저 확장입니다. 작품의 원래 블록을 그대로 실행합니다.
+
+## 편집기
+
+- [VS Code](./editors/vscode/README.md)에서 ETP 문법 강조, 괄호 짝 맞추기, 블록 들여쓰기를 쓸 수 있습니다.
+- [Zed](./editors/zed/README.md)에서는 같은 문법 지원에 더해 선언 목록에서 함수와 오브젝트로 이동할 수 있습니다.
 
 ## 라이선스
 

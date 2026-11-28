@@ -1,6 +1,6 @@
 {
   "name": "@entropy/core",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Entropy 언어용 공용 정의",
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -8,6 +8,7 @@
   "exports": {
     ".": "./index.ts",
     "./builtins": "./src/builtins.ts",
+    "./entry-archive": "./src/entry-archive.ts",
     "./entry-values": "./src/entry-values.ts",
     "./node-exports": "./src/node-exports.ts",
     "./strip-types": "./src/strip-types.ts"

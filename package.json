@@ -1,6 +1,6 @@
 {
   "name": "entropy-monorepo",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Entropy 언어(엔트리 블록 코드로 변환되는 텍스트 언어) 모노레포",
   "private": true,
   "license": "AGPL-3.0-or-later",
@@ -17,6 +17,7 @@
     "typecheck": "bunx tsc --noEmit -p tsconfig.json && bunx tsc --noEmit -p packages/player/tsconfig.browser.json && bunx tsc --noEmit -p packages/vm/tsconfig.browser.json && bunx tsc --noEmit -p packages/extension/tsconfig.browser.json",
     "entropy": "bun packages/cli/index.ts",
     "build:grammar": "bun editors/vscode/build-grammar.ts",
+    "build:zed": "bun editors/zed/build.ts",
     "entropy-vm": "bun packages/vm/src/node/cli.ts",
     "build:extension": "bun packages/extension/build.ts",
     "watch:extension": "bun packages/extension/watch.ts"

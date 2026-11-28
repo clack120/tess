@@ -129,7 +129,7 @@ function diagnoseInitialSceneEvents(ctx: Context): void {
       if (member.type !== 'Event' || member.event !== 'start') return false;
       const first = member.body[0];
       return first?.type === 'Jump' && typeof first.target !== 'string'
-        && first.target.type === 'String' && first.target.value === firstScene.name;
+        && first.target.type === 'String' && ctx.sceneByName.get(first.target.value)?.id === firstScene.id;
     }));
   if (startsFirstScene) return;
   const handlers: Array<{ objectName: string; node: Node }> = [];

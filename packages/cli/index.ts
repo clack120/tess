@@ -73,6 +73,7 @@ const USAGE = `사용법
   entropy run        <파일.etp>          컴파일 후 브라우저에서 실행
   entropy ast        <파일.etp>          AST 구조 출력
   entropy decompile  <파일.ent> [-o 폴더]  기존 엔트리 작품을 Entropy 소스로 디컴파일
+  entropy download   <작품 주소|ID|요청.json|-> [--server|--local] [-o 파일.ent]
 
 옵션
   -o, --out <경로>   출력 파일 또는 폴더를 지정합니다.
@@ -102,7 +103,9 @@ const USAGE = `사용법
   --sizes            decompile 명령 시 모든 모양(costume)에 'size 가로 세로' 속성을 명시합니다.
                      (기본적으로 글상자를 제외한 모양 크기는 이미지 파일 자체의 크기를 따릅니다.)
   --keep-svg         decompile 명령 시 SVG 모양을 PNG로 대체하지 않고 원본 그대로 유지합니다.
-  --no-assets        decompile 명령 시 이미지·소리 파일을 제외하고 모든 .etp 소스를 저장합니다.`;
+  --no-assets        decompile 명령 시 이미지·소리 파일을 제외하고 모든 .etp 소스를 저장합니다.
+  --server           download 명령 시 엔트리 서버가 만든 파일을 받습니다. 기본값입니다.
+  --local            download 명령 시 미디어를 받아 .ent를 직접 조립합니다.`;
 
 function parseArgs(argv: string[]) {
   // Use strict mode by default for CLI commands.
@@ -706,6 +709,18 @@ async function runDecompile(
 
 async function main(argv: string[]): Promise<number | null> {
   const { options, rest } = parseArgs(argv);
+  if (rest[0] === "download") {
+    const args = rest.slice(1);
+    const modes = args.filter(arg => arg === "--server" || arg === "--local");
+    const inputs = args.filter(arg => arg !== "--server" && arg !== "--local");
+    const input = inputs[0];
+    if (modes.length > 1 || inputs.length !== 1 || !input || (input.startsWith("-") && input !== "-")) {
+      console.error("사용법: entropy download <작품 주소|ID|요청.json|-> [--server|--local] [-o 파일.ent]");
+      return 2;
+    }
+    const { runDownload } = await import("./src/download.ts");
+    return runDownload(input, options.out, modes[0] === "--local" ? "local" : "server");
+  }
   // Share one parse cache across input files and watch rebuilds.
   options.cache = createCompileCache();
   const [first, ...others] = rest;
@@ -764,5 +779,5 @@ if (
   process.argv[1] &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  main(process.argv.slice(2));
+  void main(process.argv.slice(2)).then(code => { if (code !== null) process.exitCode = code; });
 }

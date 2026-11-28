@@ -123,6 +123,7 @@ export function makeVmRuntime(handle: EntropyHandle) {
         instance,
       }));
     },
+    currentSceneId: () => vm.currentSceneId,
     // Report current-scene objects in front-to-back draw order.
     currentObjects() {
       return vm.currentTargets().map((target) => ({

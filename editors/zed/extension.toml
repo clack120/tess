@@ -1,0 +1,13 @@
+id = "entropy"
+name = "Entropy"
+description = "Entropy (.etp) language support for Entry projects."
+version = "0.0.0"
+schema_version = 1
+authors = ["Entropy contributors"]
+repository = "https://github.com/clack120/tess"
+languages = ["languages/entropy"]
+
+[grammars.entropy]
+repository = "https://github.com/clack120/tess"
+rev = "refs/heads/master"
+path = "editors/zed/tree-sitter-entropy"

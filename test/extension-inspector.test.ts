@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { stub } from './stub.ts';
 import { JSDOM } from 'jsdom';
 import { Vm } from '@entropy/vm';
-import { mountInspector } from '../packages/extension/src/page/inspector.ts';
+import { mountInspector } from '../packages/vm/src/web/inspector.ts';
 
 function setup(t: any) {
   const dom = new JSDOM('<!doctype html><div class="css-hxgsd9 e1edvhig3"><p>keep</p></div><div id="player"><div class="entropy-stage"><canvas></canvas></div></div>', { pretendToBeVisual: true });
   const { window } = dom;
-  const keys = ['document', 'window', 'Element', 'IntersectionObserver'];
+  const keys = ['document', 'window', 'Element', 'Node', 'IntersectionObserver'];
   const scope = globalThis as Record<string, unknown>;
   const previous = keys.map(key => [key, scope[key]] as const);
   let visibility: ((entries: Array<{ isIntersecting: boolean }>) => void) | undefined;
@@ -25,6 +25,7 @@ function setup(t: any) {
   const vm = new Vm({ renderer: null, audio: null });
   vm.load({ scenes: [{ id: 's', name: 'scene' }, { id: 'other', name: 'other' }], variables: [], messages: [], functions: [],
     objects: [{ id: 'actor', name: '<actor>', scene: 's', entity: {}, script: [] },
+      { id: 'prop', name: 'prop', scene: 's', entity: {}, script: [] },
       { id: 'second', name: 'second', scene: 'other', entity: {}, script: [] }],
   } as never);
   vm.start();
@@ -32,17 +33,19 @@ function setup(t: any) {
   for (let i = 0; i < 2000; i++) target.addClone(target.entity);
   const calls: Array<[unknown, boolean?]> = [];
   let inspected = 0, downloaded = 0;
+  const rect = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.classList.contains('ti-clone-space')) return { top: -this.closest('.ti-tree')!.scrollTop } as DOMRect;
+    return rect.call(this);
+  };
   const inspector = mountInspector(window.document.getElementById('player')!, {
     vm, stage: { worldWidth: 640, worldHeight: 360 },
     renderer: { setInspection: (...args: [unknown, boolean?]) => calls.push(args), flush() {},
       canvasRect: () => ({ left: 20, top: 30, width: 320, height: 180 }) },
     inspect: () => inspected++, downloadDiagnostics: () => downloaded++,
-  } as never);
+  } as never, { dock: () => window.document.querySelector<HTMLElement>('.css-hxgsd9.e1edvhig3') });
   const tree = window.document.querySelector<HTMLElement>('.ti-tree')!;
   Object.defineProperty(tree, 'clientHeight', { value: 224, configurable: true });
-  for (const space of tree.querySelectorAll<HTMLElement>('.ti-clone-space')) {
-    space.getBoundingClientRect = () => ({ top: -tree.scrollTop }) as DOMRect;
-  }
   t.after(() => { inspector.dispose(); window.close(); for (const [key, value] of previous) scope[key] = value; });
   return { window, vm, inspector, timers, calls, visibility: (visible: boolean) => visibility!([{ isIntersecting: visible }]),
     inspected: () => inspected, downloaded: () => downloaded,
@@ -58,7 +61,7 @@ test('Entry inspector preserves its host and virtualizes live clones without idl
   assert.equal(timers.size, 0);
   inspector.open();
   assert.equal(panel.hidden, false);
-  assert.equal(panel.querySelector('.ti-info')!.parentElement, panel.querySelector('.ti-tree'));
+  assert.equal(panel.querySelector('.ti-info')!.previousElementSibling, panel.querySelector('.ti-tree'));
   assert.equal(timers.size, 1);
   assert.match(panel.querySelector('.ti-status')!.textContent!, /클론 2000/);
   const branch = panel.querySelector<HTMLDetailsElement>('.ti-target')!;
@@ -116,7 +119,7 @@ test('Entry inspector highlights hover, exposes diagnostics and sleeps offscreen
   assert.equal(bounds.getAttribute('aria-pressed'), 'true');
   assert.equal(calls.at(-1)![1], true);
   const tools = panel.querySelectorAll<HTMLButtonElement>('.ti-tools button');
-  tools[0]!.click(); tools[1]!.click();
+  for (const label of ['현재 상태', '진단 파일 저장']) [...tools].find(button => button.textContent === label)!.click();
   assert.equal(inspected(), 1); assert.equal(downloaded(), 1);
   visibility(false); assert.equal(timers.size, 0); assert.deepEqual(calls.at(-1), [null, true]);
   visibility(true); assert.equal(timers.size, 1);
@@ -130,27 +133,48 @@ test('Entry inspector highlights hover, exposes diagnostics and sleeps offscreen
   assert.equal(timers.size, 0); assert.equal(window.document.querySelector('.entropy-inspector'), null);
 });
 
-test('opening follows the current scene and closing keeps the bounds overlay', t => {
+test('scene changes replace the tree, clear its selection and keep the bounds toggle', t => {
   const { vm, inspector, panel, calls, timers } = setup(t);
+  inspector.open();
+  assert.equal(panel.querySelector('.ti-path strong')!.textContent, 'scene');
+  const tree = panel.querySelector<HTMLElement>('.ti-tree')!;
+  assert.doesNotMatch(tree.textContent!, /second/);
+  tree.querySelector<HTMLButtonElement>('.ti-entity')!.click();
+  assert.equal(calls.at(-1)![0], vm.targets[0]!.entity);
   vm.currentSceneId = 'other';
-  inspector.open();
-  const groups = panel.querySelectorAll<HTMLDetailsElement>('.ti-tree > details');
-  assert.equal(groups[1]!.open, true);
-  groups[1]!.open = false;
-  inspector.toggle();
-  inspector.open();
-  assert.equal(groups[1]!.open, true);
-  vm.currentSceneId = 's'; groups[0]!.open = false;
   for (const tick of timers.values()) tick();
-  assert.equal(groups[0]!.open, true);
+  assert.equal(panel.querySelector('.ti-path strong')!.textContent, 'other');
+  assert.equal(tree.textContent, 'second');
+  assert.equal(panel.querySelector<HTMLElement>('.ti-info')!.hidden, true);
+  assert.equal(calls.at(-1)![0], null);
+  assert.doesNotMatch(panel.querySelector('.ti-status')!.textContent!, /클론/);
   const bounds = [...panel.querySelectorAll('button')].find(button => button.textContent === '전체 경계')!;
   bounds.click();
-  panel.querySelector<HTMLButtonElement>('[aria-label="디버그 끄기"]')!.click();
+  panel.querySelector<HTMLButtonElement>('[aria-label="패널 닫기"]')!.click();
   assert.deepEqual(calls.at(-1), [null, true]);
   inspector.open();
   assert.equal(bounds.getAttribute('aria-pressed'), 'true');
   bounds.click();
   assert.deepEqual(calls.at(-1), [null, false]);
+});
+
+test('focus shows an object and its clones and can return to the current scene', t => {
+  const { vm, inspector, panel } = setup(t);
+  inspector.open();
+  const [actor, prop] = panel.querySelectorAll<HTMLDetailsElement>('.ti-target');
+  assert.ok(prop!.classList.contains('ti-no-clones'));
+  assert.equal(prop!.textContent, 'prop');
+  actor!.querySelector<HTMLButtonElement>('.ti-entity')!.click();
+  const buttons = [...panel.querySelectorAll<HTMLButtonElement>('.ti-path button')];
+  buttons.find(button => button.textContent === '이 오브젝트만')!.click();
+  assert.equal(prop!.hidden, true);
+  assert.equal(actor!.hidden, false);
+  assert.equal(panel.querySelector('.ti-path strong')!.textContent, 'scene › <actor>');
+  assert.equal(actor!.open, true);
+  buttons.find(button => button.textContent === '장면으로')!.click();
+  assert.equal(prop!.hidden, false);
+  assert.equal(panel.querySelector('.ti-path strong')!.textContent, 'scene');
+  assert.equal(vm.currentSceneId, 's');
 });
 
 test('Entry inspector follows fullscreen and falls back when the dock is replaced', t => {
@@ -204,7 +228,7 @@ test('canvas inspection selects and reveals a virtualized clone without sending 
   canvas.addEventListener('pointerup', () => releases++);
   const points: number[][] = [];
   stub(t, vm, 'entityAtPoint', (x: number, y: number) => { points.push([x, y]); return clone; });
-  const pick = Array.from(panel.querySelectorAll('button')).find(node => node.textContent === '화면에서 선택')!;
+  const pick = Array.from(panel.querySelectorAll('button')).find(node => node.textContent === '무대에서 선택')!;
   pick.click();
   pointer(window, canvas, 'pointermove', 100, 75);
   assert.equal(calls.at(-1)![0], clone);
@@ -224,12 +248,37 @@ test('canvas inspection selects and reveals a virtualized clone without sending 
   pick.click();
   const escape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
   window.document.dispatchEvent(escape);
-  assert.equal(escape.defaultPrevented, false);
+  assert.equal(escape.defaultPrevented, true);
   assert.equal(pick.getAttribute('aria-pressed'), 'false');
   pick.click(); inspector.toggle();
   assert.equal(pick.getAttribute('aria-pressed'), 'false');
   pointer(window, canvas, 'pointerdown', 100, 75);
   assert.equal(presses, 2);
+});
+
+test('a stopped run can pick through the start cover without starting the work', t => {
+  const { window, vm, inspector, panel } = setup(t);
+  vm.stop();
+  const cover = window.document.createElement('div');
+  cover.className = 'entropy-cover';
+  const start = window.document.createElement('button');
+  cover.appendChild(start);
+  window.document.getElementById('player')!.prepend(cover);
+  let starts = 0;
+  start.onclick = () => starts++;
+  stub(t, vm, 'entityAtPoint', () => vm.targets[0]!.entity);
+  inspector.open();
+  const pick = Array.from(panel.querySelectorAll('button')).find(node => node.textContent === '무대에서 선택')!;
+  pick.click();
+  pointer(window, start, 'pointerdown', 100, 75);
+  pointer(window, start, 'pointerup', 100, 75);
+  const click = () => start.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  click();
+  assert.equal(starts, 0);
+  assert.equal(pick.getAttribute('aria-pressed'), 'false');
+  pointer(window, start, 'pointerdown', 100, 75);
+  click();
+  assert.equal(starts, 1);
 });
 
 test('the inspector can undock by dragging, stay onscreen, return to its host, and close', t => {
@@ -251,7 +300,7 @@ test('the inspector can undock by dragging, stay onscreen, return to its host, a
   assert.equal(panel.parentElement!.className, 'css-hxgsd9 e1edvhig3');
   assert.equal(panel.parentElement!.firstElementChild, panel);
   assert.equal(panel.style.left, '');
-  panel.querySelector<HTMLButtonElement>('[aria-label="디버그 끄기"]')!.click();
+  panel.querySelector<HTMLButtonElement>('[aria-label="패널 닫기"]')!.click();
   assert.equal(inspector.enabled, false); assert.equal(panel.hidden, true); assert.equal(timers.size, 0);
 });
 

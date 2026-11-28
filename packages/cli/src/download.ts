@@ -1,0 +1,317 @@
+import { createReadStream } from 'node:fs';
+import { link, mkdtemp, open, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { entryArchiveBytes, entryArchiveProject, type EntryArchiveAsset } from '@entropy/core/entry-archive';
+
+const ENTRY = 'https://playentry.org';
+const REQUEST_LIMIT = 128 * 1024 * 1024;
+const ARCHIVE_LIMIT = 16 * 1024 * 1024 * 1024;
+const ATTEMPTS = 3;
+const ATTEMPT_TIMEOUT_MS = 180_000;
+const ASSET_TIMEOUT_MS = 60_000;
+const PROJECT_QUERY = `query SELECT_PROJECT($id: ID!, $groupId: ID) {
+  project(id: $id, groupId: $groupId) {
+    id name speed objects variables messages functions tables scenes interface
+    expansionBlocks aiUtilizeBlocks hardwareLiteBlocks learning isPracticalCourse parent { id }
+  }
+}`;
+
+export interface EntryDownloadRequest {
+  name: string;
+  content: { name?: string; objects: unknown[]; scenes: unknown[] };
+}
+
+class Retryable extends Error {}
+
+async function readBody(input: string): Promise<string> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  const stream = input === '-' ? process.stdin : createReadStream(input);
+  for await (const part of stream) {
+    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
+    size += chunk.byteLength;
+    if (size > REQUEST_LIMIT) throw new Error('다운로드 요청 JSON이 너무 큽니다.');
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts, size).toString('utf-8');
+}
+
+function projectInput(input: string): string | undefined {
+  if (/^[a-f0-9]{24}$/i.test(input)) return input;
+  if (!/^https?:\/\//i.test(input)) return undefined;
+  const url = new URL(input);
+  const id = /^\/(?:ws|project)\/([a-f0-9]{24})\/?$/i.exec(url.pathname)?.[1];
+  if (url.origin !== ENTRY || url.username || url.password || !id) {
+    throw new Error('playentry.org 작품 주소를 입력하세요.');
+  }
+  return id;
+}
+
+async function boundedText(response: Response, limit: number): Promise<string> {
+  if (!response.body || Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('엔트리 응답을 읽을 수 없거나 크기 제한을 초과했습니다.');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw new Error('엔트리 응답이 너무 큽니다.');
+      parts.push(decoder.decode(value, { stream: true }));
+    }
+    parts.push(decoder.decode());
+    return parts.join('');
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+export async function requestSavedProject(id: string, request: typeof fetch = fetch): Promise<string> {
+  if (!/^[a-f0-9]{24}$/i.test(id)) throw new Error('엔트리 작품 ID가 올바르지 않습니다.');
+  const referer = `${ENTRY}/ws/${id}?type=normal&mode=block&lang=ko`;
+  const page = await request(referer, { redirect: 'error', signal: AbortSignal.timeout(20_000) });
+  if (!page.ok) {
+    await page.body?.cancel().catch(() => {});
+    throw new Error(`엔트리 작품 페이지를 열지 못했습니다 (HTTP ${page.status}).`);
+  }
+  const html = await boundedText(page, 4 * 1024 * 1024);
+  const csrf = /<meta\s+name=["']csrf-token["']\s+content=["']([^"']+)["']/i.exec(html)?.[1];
+  const cookie = page.headers.getSetCookie().map(value => value.split(';', 1)[0]!)
+    .find(value => value.startsWith('_csrf='));
+  if (!csrf || !cookie) throw new Error('엔트리의 작품 조회 정보를 찾지 못했습니다.');
+  const response = await request(`${ENTRY}/graphql/SELECT_PROJECT`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'csrf-token': csrf, cookie, origin: ENTRY, referer },
+    body: JSON.stringify({ query: PROJECT_QUERY, variables: { id, groupId: null } }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`엔트리에서 작품을 읽지 못했습니다 (HTTP ${response.status}).`);
+  }
+  const { data, errors } = JSON.parse(await boundedText(response, REQUEST_LIMIT));
+  const project = data?.project;
+  if (errors?.length || project?.id !== id || typeof project?.name !== 'string') {
+    throw new Error('공개 저장본을 열지 못했습니다. 편집기에서 서버 요청 JSON을 저장해 주세요.');
+  }
+  const { id: parent, parent: savedParent, learning, ...content } = project;
+  return JSON.stringify({
+    content: {
+      ...content, externalModules: [], externalModulesLite: [],
+      ...(learning == null ? {} : { learning }),
+      likeCnt: 0, visit: 0, isopen: false,
+      isPracticalCourse: content.isPracticalCourse === true, parent, origin: savedParent?.id || parent,
+    },
+    name: content.name,
+  });
+}
+
+export function readDownloadRequest(text: string): EntryDownloadRequest {
+  const data = JSON.parse(text) as Partial<EntryDownloadRequest> | null;
+  if (!data || typeof data.name !== 'string' || !data.content ||
+      !Array.isArray(data.content.objects) || !Array.isArray(data.content.scenes)) {
+    throw new Error('엔트리 다운로드 요청의 content와 name이 필요합니다.');
+  }
+  return { name: data.name, content: data.content };
+}
+
+function outputName(name: string): string {
+  const base = name.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\.ent$/i, '').trim();
+  return (Array.from(base).slice(0, 75).join('') || '작품') + '.ent';
+}
+
+async function fetchArchive(body: string, signal: AbortSignal, request: typeof fetch): Promise<Response> {
+  let response: Response;
+  try {
+    response = await request(`${ENTRY}/rest/project/download`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: ENTRY, referer: `${ENTRY}/ws/new` },
+      body,
+      redirect: 'error',
+      signal,
+    });
+  } catch (error) {
+    throw new Retryable(signal.aborted ? '엔트리 서버 응답 시간이 초과됐습니다.' : '엔트리 서버에 연결하지 못했습니다.', { cause: error });
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    const message = `엔트리 다운로드가 실패했습니다 (HTTP ${response.status}).`;
+    if (response.status === 408 || response.status === 429 || response.status >= 500) throw new Retryable(message);
+    throw new Error(message);
+  }
+  return response;
+}
+
+async function saveResponse(response: Response, part: string, signal: AbortSignal): Promise<number> {
+  if (!response.body) throw new Retryable('엔트리 서버가 파일을 보내지 않았습니다.');
+  const reader = response.body.getReader();
+  try {
+    const expected = Number(response.headers.get('content-length')) || 0;
+    if (expected > ARCHIVE_LIMIT) throw new Error('다운로드 파일이 너무 큽니다.');
+    const file = await open(part, 'w', 0o600);
+    try {
+      const prefix = Buffer.alloc(3);
+      let offset = 0;
+      for (;;) {
+        let item: ReadableStreamReadResult<Uint8Array>;
+        try {
+          item = await reader.read();
+        } catch (error) {
+          throw new Retryable(signal.aborted ? '엔트리 파일을 받는 시간이 초과됐습니다.' : '파일을 받는 중 연결이 끊겼습니다.', { cause: error });
+        }
+        if (item.done) break;
+        const chunk = item.value;
+        if (offset + chunk.byteLength > ARCHIVE_LIMIT) throw new Error('다운로드 파일이 너무 큽니다.');
+        if (offset < prefix.length) {
+          prefix.set(chunk.subarray(0, prefix.length - offset), offset);
+          if (offset + chunk.byteLength >= prefix.length &&
+              (prefix[0] !== 0x1f || prefix[1] !== 0x8b || prefix[2] !== 8)) {
+            throw new Error('서버 응답이 .ent 압축 파일이 아닙니다.');
+          }
+        }
+        await file.writeFile(chunk);
+        offset += chunk.byteLength;
+      }
+      if (offset < 18 || (expected && !response.headers.has('content-encoding') && expected !== offset)) {
+        throw new Retryable('엔트리 파일을 끝까지 받지 못했습니다.');
+      }
+      await file.sync();
+      return offset;
+    } finally {
+      await file.close();
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function writeDownload(target: string, write: (part: string) => Promise<number>): Promise<number> {
+  const exists = await stat(target).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  if (exists) throw new Error(`출력 파일이 이미 있습니다: ${target}`);
+  const directory = await mkdtemp(path.join(path.dirname(path.resolve(target)), '.entry-download-'));
+  const part = path.join(directory, 'archive.part');
+  try {
+    const size = await write(part);
+    await link(part, target);
+    return size;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+export async function downloadEntryArchive(
+  body: string,
+  target: string,
+  options: { fetch?: typeof fetch; retry?: (message: string, attempt: number) => void; retryDelayMs?: number } = {},
+): Promise<number> {
+  readDownloadRequest(body);
+  return writeDownload(target, async part => {
+    for (let attempt = 1; ; ++attempt) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
+      try {
+        const response = await fetchArchive(body, controller.signal, options.fetch ?? fetch);
+        return await saveResponse(response, part, controller.signal);
+      } catch (error) {
+        if (!(error instanceof Retryable) || attempt >= ATTEMPTS) throw error;
+        options.retry?.(error.message, attempt);
+        await new Promise(resolve => setTimeout(resolve, options.retryDelayMs ?? attempt * 1000));
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  });
+}
+
+async function downloadAsset(asset: EntryArchiveAsset, signal: AbortSignal, request: typeof fetch): Promise<Blob | undefined> {
+  const label = `${asset.label}\n파일: ${asset.name.split('/').at(-1)}`;
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    let status: number | undefined;
+    let failure: unknown;
+    try {
+      const response = await request(asset.url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(ASSET_TIMEOUT_MS)]) });
+      if (response.ok) return await response.blob();
+      await response.body?.cancel().catch(() => {});
+      status = response.status;
+    } catch (error) {
+      signal.throwIfAborted();
+      failure = error;
+    }
+    if (asset.optional && (status === 404 || status === 410)) return;
+    const retry = status === undefined || status === 408 || status === 429 || status >= 500;
+    if (!retry || attempt >= ATTEMPTS) {
+      const reason = status ? `파일을 받지 못했습니다 (HTTP ${status}).` : '미디어에 연결하지 못했거나 전송 시간이 초과됐습니다.';
+      throw new Error(`${label}\n${reason}`, { cause: failure });
+    }
+    await new Promise(resolve => setTimeout(resolve, attempt * 500));
+  }
+}
+
+export async function assembleEntryArchive(
+  body: string,
+  target: string,
+  options: { fetch?: typeof fetch; progress?: (done: number, total: number) => void } = {},
+): Promise<number> {
+  const { name, content } = readDownloadRequest(body);
+  const { project, assets } = entryArchiveProject({ ...content, name: content.name ?? name }, ENTRY);
+  return writeDownload(target, async part => {
+    const file = await open(part, 'wx', 0o600);
+    const controller = new AbortController();
+    const bytes = entryArchiveBytes(project, assets.map(asset => asset.name), id =>
+      downloadAsset(assets[id]!, controller.signal, options.fetch ?? fetch), options.progress);
+    try {
+      let size = 0;
+      for (;;) {
+        const chunk = await bytes.next();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > ARCHIVE_LIMIT) throw new Error('다운로드 파일이 너무 큽니다.');
+        await file.writeFile(chunk.value);
+      }
+      await file.sync();
+      return size;
+    } finally {
+      controller.abort();
+      await bytes.return(undefined).finally(() => file.close());
+    }
+  });
+}
+
+export async function runDownload(input: string, output?: string, mode: 'server' | 'local' = 'server'): Promise<number> {
+  try {
+    const id = projectInput(input);
+    const body = id ? await requestSavedProject(id) : await readBody(input);
+    const payload = readDownloadRequest(body);
+    const target = output ?? outputName(payload.name);
+    let reportedAt = 0;
+    const bytes = mode === 'server'
+      ? await downloadEntryArchive(body, target, {
+        retry: (reason, attempt) => console.error(`${reason} 다시 시도합니다 (${attempt + 1}/${ATTEMPTS}).`),
+      })
+      : await assembleEntryArchive(body, target, {
+        progress: (done, total) => {
+          const now = Date.now();
+          if (done === total || now - reportedAt >= 1500) {
+            console.error(`미디어 ${done.toLocaleString()} / ${total.toLocaleString()}`);
+            reportedAt = now;
+          }
+        },
+      });
+    console.log(`${target} (${bytes.toLocaleString()} B)`);
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}

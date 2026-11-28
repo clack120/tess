@@ -1,0 +1,16 @@
+{
+  "grammars": [
+    {
+      "name": "entropy",
+      "camelcase": "Entropy",
+      "scope": "source.etp",
+      "path": ".",
+      "file-types": ["etp"]
+    }
+  ],
+  "metadata": {
+    "version": "0.0.0",
+    "license": "AGPL-3.0-or-later",
+    "links": { "repository": "https://github.com/clack120/tess" }
+  }
+}

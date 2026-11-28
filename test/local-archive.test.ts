@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { gunzipSync } from 'node:zlib';
 import { readTar } from '../packages/decompiler/src/tar.ts';
 import { localArchiveProject } from '../packages/extension/src/page/local-archive.ts';
-import { localArchiveWorker } from '../packages/extension/src/page/local-archive-worker.ts';
+import { localArchiveWorkerSource } from '../packages/extension/src/page/local-archive-worker.ts';
 import { stub } from './stub.ts';
 
 async function archive(project: unknown, assets: Map<string, Blob>): Promise<Buffer> {
@@ -18,7 +19,7 @@ async function archive(project: unknown, assets: Map<string, Blob>): Promise<Buf
       else if (data.type === 'done') resolve();
       else if (data.type === 'error') reject(new Error(data.message));
     } });
-  vm.runInContext(`(${localArchiveWorker.toString()})()`, scope);
+  vm.runInContext(localArchiveWorkerSource(), scope);
   scope.onmessage({ data: { type: 'start', project, names } }); await done;
   return Buffer.from(await new Blob(chunks).arrayBuffer());
 }
@@ -33,12 +34,20 @@ test('local export produces a native gzip/TAR archive, preserves UTF-8 metadata 
   stub(t, globalThis, 'location' as never, { origin: 'https://playentry.org', href: 'https://playentry.org/ws/work' });
   const original = work(), before = JSON.stringify(original);
   const { project, assets } = localArchiveProject(original);
-  assert.equal(assets.length, 3);
+  assert.equal(assets.length, 4);
   assert.ok(assets.every(asset => asset.url.startsWith('https://playentry.org/uploads/')));
   const bytes = new Uint8Array([0, 255, 8, 19]);
   const files = new Map(assets.map(asset => [asset.name, new Blob([bytes])]));
   const compressed = await archive(project, files);
-  assert.equal(compressed[0], 0x1f); assert.equal(compressed[1], 0x8b);
+  assert.deepEqual([...compressed.subarray(0, 10)], [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]);
+  const tar = gunzipSync(compressed);
+  assert.equal(tar.subarray(0, 6).toString(), 'temp/\0');
+  assert.equal(tar.subarray(100, 108).toString(), '000755 \0');
+  assert.equal(tar.subarray(108, 124).some(Boolean), false);
+  assert.equal(tar.subarray(136, 148).some(Boolean), false);
+  assert.equal(tar.subarray(148, 157).toString(), '005572 \x005');
+  assert.equal(tar.subarray(265, 329).some(Boolean), false);
+  assert.equal(tar.subarray(512, 520).toString(), 'temp/aa/');
   const entries = await readTar(compressed);
   const exported = JSON.parse(entries.find(entry => entry.name === 'temp/project.json')!.data.toString());
   assert.equal(exported.name, '작품');
@@ -61,7 +70,7 @@ test('local archives accept JSON larger than the server save limit without compa
 test('repeated media is packaged once and unsafe archive paths are rejected', t => {
   stub(t, globalThis, 'location' as never, { origin: 'https://playentry.org', href: 'https://playentry.org/ws/work' });
   const project = work(); project.objects.push(structuredClone(project.objects[0]!));
-  assert.equal(localArchiveProject(project).assets.length, 3);
+  assert.equal(localArchiveProject(project).assets.length, 4);
   project.objects[0]!.sprite.pictures[0]!.filename = '../../outside';
   assert.throws(() => localArchiveProject(project), /파일명/);
 });
@@ -73,7 +82,7 @@ test('native empty zero-duration sound slots preserve metadata and do not block 
   original.objects[0]!.sprite.sounds.push(empty);
   const before = JSON.stringify(original);
   const { project, assets } = localArchiveProject(original);
-  assert.equal(assets.length, 3);
+  assert.equal(assets.length, 4);
   assert.ok(assets.every(asset => !asset.url.includes('/.mp3')));
   const entries = await readTar(await archive(project, new Map(assets.map(asset => [asset.name, new Blob(['original bytes'])]))));
   const restored = JSON.parse(entries.find(entry => entry.name === 'temp/project.json')!.data.toString());

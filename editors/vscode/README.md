@@ -1,43 +1,31 @@
 # Entropy — VS Code 문법 강조
 
-`.etp` 파일에 색을 입힙니다.
-
-- 주석(`#`)과 색상 리터럴(`#ff0000`)을 구분합니다
-- 선언(`object`, `function`, `useobject` …), 흐름(`if`, `repeat` …), 이벤트(`when` …),
-  명령(`forward`, `say` …), 내장 함수, 상태 값, 오브젝트 속성을 각각 다른 색으로 칠합니다
-- `end` 앞에서 들여쓰기가 자동으로 풀리고, `:` · `then` · `do` 뒤에서 들여쓰기가 들어갑니다
+`.etp`의 선언, 명령, 내장 함수, 상태 값, 오브젝트 속성을 구분해 표시합니다. 들여쓰기는 공백 두 칸이 기본입니다.
 
 ## 설치
 
-이 폴더를 VS Code 확장 폴더에 복사하고 VS Code 를 다시 켜면 끝입니다.
+저장소 루트에서 VSIX를 만들어 설치합니다. Bash 예제입니다.
 
 ```bash
-# macOS / Linux
-cp -r editors/vscode ~/.vscode/extensions/entropy-lang
-
-# Windows (PowerShell)
-Copy-Item -Recurse editors\vscode $env:USERPROFILE\.vscode\extensions\entropy-lang
-```
-
-저장소를 그대로 쓰고 싶으면 복사 대신 링크를 걸어도 됩니다.
-
-```bash
-ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/entropy-lang
+vscode_package_dir="$(mktemp -d)"
+cp -R editors/vscode/{package.json,README.md,language-configuration.json,syntaxes} LICENSE "$vscode_package_dir/"
+(
+  cd "$vscode_package_dir"
+  bunx --package @vscode/vsce vsce package --no-dependencies --allow-missing-repository --out entropy.vsix
+)
+code --install-extension "$vscode_package_dir/entropy.vsix"
 ```
 
 ### 확인
 
-`.etp` 파일을 열었을 때 오른쪽 아래에 **Entropy** 라고 보이면 적용된 것입니다.
-안 보이면 `Ctrl+Shift+P` → `Change Language Mode` → `Entropy` 를 고르세요.
+`.etp` 파일을 열면 상태 표시줄에 **Entropy**가 표시됩니다.
 
-## 문법 파일 다시 만들기
+## 문법과 언어 설정 다시 만들기
 
-키워드 목록은 파서의 `KEYWORDS`(`packages/parser/src/parser/tokens.ts`)와
-`@entropy/core` 의 내장 함수·상태 값·색 이름에서 뽑아 씁니다.
-언어에 키워드를 더했다면 다시 만들어 주세요.
+파서의 키워드나 `@entropy/core`의 내장 함수·상태 값·색 이름을 바꾸면 다시 생성하세요.
 
 ```bash
 bun run build:grammar
 ```
 
-`bun run test` 가 이 파일이 최신인지도 함께 확인합니다.
+`bun run test`에서 문법 파일이 최신인지 확인합니다.
