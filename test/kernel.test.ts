@@ -558,16 +558,26 @@ scene "s":
   end
 end`;
   const vm = runWork(source, 2, true);
-  const before = vm.kernel!.stats.runs;
+  const kernel = vm.kernel!;
+  const before = kernel.stats.runs;
   assert.ok(before > 0, '커널이 한 번도 돌지 않았습니다');
+  let attempts = 0;
+  const run = kernel.run.bind(kernel);
+  kernel.run = (root, args) => {
+    attempts += 1;
+    return run(root, args);
+  };
   const data = vm.variables.find((variable) => variable.name === 'data')!;
   data.array.push({ data: 5 });
   data.touch();
   vm.variables.find((variable) => variable.name === 'i')!.setValue(1);
   vm.tick();
+  const retired = attempts;
+  assert.ok(retired > 0);
   vm.tick();
-  assert.equal(vm.kernel!.stats.runs, before, '길이가 달라졌는데도 커널이 돌았습니다');
-  assert.ok(vm.kernel!.stats.fallbacks > 0);
+  assert.equal(attempts, retired, 'retired roots should call JavaScript directly');
+  assert.equal(kernel.stats.runs, before, '길이가 달라졌는데도 커널이 돌았습니다');
+  assert.ok(kernel.stats.fallbacks > 0);
   assert.equal(vm.errors.length, 0);
 });
 

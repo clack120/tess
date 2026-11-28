@@ -27,6 +27,7 @@ type KernelFn = (...args: unknown[]) => unknown;
 
 export interface KernelHandle {
   run(root: number, args: unknown[]): unknown;
+  isRetired(root: number): boolean;
   roots: Map<number, { name: string; arity: number }>;
   depth: number;
   // Count executions, fallbacks, copied values, and roots retired for cost or incompatible data.
@@ -238,6 +239,9 @@ function marshal(
     roots: plan.roots,
     depth: plan.depth,
     stats,
+    isRetired(root) {
+      return roots.get(root)?.stopped === true;
+    },
     run(root: number, args: unknown[]): unknown {
       const fn = entries.get(root);
       const state = roots.get(root);

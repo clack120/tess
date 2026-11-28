@@ -607,6 +607,9 @@ export class Vm implements Project {
             if (result !== null) {
               return result;
             }
+            if (handle.isRetired(index)) {
+              table[index] = javascript;
+            }
           }
         }
         return yield javascript(entity, thread, args);
