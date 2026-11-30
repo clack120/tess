@@ -729,6 +729,17 @@ export function createOps(vm: Vm) {
       }
       const target = requireVariable(entity, index, 'change_variable');
       const current = target.getValue();
+      // Integers below 2 ** 53 have no decimal places, and toFixed(0) prints them exactly like String does.
+      if (typeof value === 'number' && Number.isSafeInteger(value)) {
+        let base = NaN;
+        if (typeof current === 'number') base = current;
+        else if (typeof current === 'string' && current.indexOf('.') === -1 && cast.isNumber(current)) base = Number(current);
+        const sum = value + base;
+        if (Number.isSafeInteger(base) && Number.isSafeInteger(sum)) {
+          target.setValue(String(sum));
+          return;
+        }
+      }
       if (cast.isNumber(value) && target.isNumber()) {
         // Keep toFixed results as text because their decimal formatting affects later changes.
         const increment = cast.parseNumber(value) as string | number;
