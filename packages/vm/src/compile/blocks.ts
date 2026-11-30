@@ -35,8 +35,21 @@ export function parseScript(script: string | RawBlock[][] | undefined): RawBlock
     if (!Array.isArray(value) && isBlock(value) && !Array.isArray(value.params)) {
       value.params = [];
     }
-    for (const child of Array.isArray(value) ? value : Object.values(value)) {
-      if (child && typeof child === 'object') pending.push(child);
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        const child = value[i];
+        if (child && typeof child === 'object') pending.push(child);
+      }
+    } else if (Object.getPrototypeOf(value) === Object.prototype) {
+      // JSON objects have only own enumerable properties, so for-in skips the Object.values copy.
+      for (const key in value) {
+        const child = (value as Record<string, unknown>)[key];
+        if (child && typeof child === 'object') pending.push(child);
+      }
+    } else {
+      for (const child of Object.values(value)) {
+        if (child && typeof child === 'object') pending.push(child);
+      }
     }
   }
   return script;
