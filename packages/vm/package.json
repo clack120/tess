@@ -20,7 +20,7 @@
     "@entropy/core": "workspace:*",
     "@entropy/decompiler": "workspace:*",
     "@entropy/player": "workspace:*",
-    "dexie": "^4.4.6",
-    "pixi.js": "^8.20.1"
+    "dexie": "^4.4.7",
+    "pixi.js": "^8.23.0"
   }
 }

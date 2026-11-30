@@ -27,7 +27,7 @@
     "core-js"
   ],
   "devDependencies": {
-    "@entrylabs/entry": "^4.0.23",
+    "@entrylabs/entry": "^4.0.26",
     "@entropy/compiler": "workspace:*",
     "@entropy/core": "workspace:*",
     "@entropy/decompiler": "workspace:*",
@@ -35,14 +35,14 @@
     "@entropy/player": "workspace:*",
     "@entropy/vm": "workspace:*",
     "@types/jsdom": "^30.0.0",
-    "@types/node": "^26.6.5",
-    "jsdom": "^30.1.3",
+    "@types/node": "^26.6.11",
+    "jsdom": "^31.0.1",
     "entropy": "workspace:*",
     "typescript": "^7.0.2",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.3.2"
   },
   "patchedDependencies": {
-    "pixi.js@8.22.0": "patches/pixi.js@8.22.0.patch"
+    "pixi.js@8.23.0": "patches/pixi.js@8.23.0.patch"
   }
 }

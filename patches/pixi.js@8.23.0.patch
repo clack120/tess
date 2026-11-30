@@ -1,8 +1,8 @@
 diff --git a/dist/pixi.mjs b/dist/pixi.mjs
-index 2486e6de1c80a335ff83758bf2f2749b0dacbddf..48315229bcdabd994fde1bc0a0beca1d4650c221 100644
+index 9b76ba8bc80984fa444e12edb12a8328bf53cf75..e0b5cfc7385ba3e6f14f78615cb3ef2cf16616b1 100644
 --- a/dist/pixi.mjs
 +++ b/dist/pixi.mjs
-@@ -17588,7 +17588,7 @@ function getMaxFragmentPrecision() {
+@@ -17700,7 +17700,7 @@ function getMaxFragmentPrecision() {
      if (gl) {
        if (gl.getShaderPrecisionFormat) {
          const shaderFragment = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
@@ -11,7 +11,7 @@ index 2486e6de1c80a335ff83758bf2f2749b0dacbddf..48315229bcdabd994fde1bc0a0beca1d
        }
      }
    }
-@@ -17664,18 +17664,10 @@ ${src}`;
+@@ -17776,18 +17776,10 @@ ${src}`;
  }
  
  "use strict";
