@@ -33,6 +33,23 @@ test('logic diagnostics explain Entry zero-string truthiness without changing ev
   assert.ok(explicit.warnings.every(item => item.code !== 'W0010'));
 });
 
+test('whitespace equality warns about Entry numeric coercion without changing compilation', () => {
+  for (const expression of ['value == " "', 'value != "\\n"', '"\\t" == value', 'value == "  "']) {
+    const result = compileProject(work(`say ${expression}`, 'var value = "x"'));
+    assert.deepEqual(result.errors, [], expression);
+    const warning = result.warnings.find(item => item.code === 'W0011');
+    assert.ok(warning, expression);
+    assert.match(warning.message, /숫자 0/);
+    assert.match(warning.help!, /접두사/);
+    assert.ok(result.project);
+  }
+  for (const expression of ['value == ""', 'value == "# "', 'join("#", value) == "#\\n"', 'length(value) == 0', 'value == "hello"']) {
+    const result = compileProject(work(`say ${expression}`, 'var value = "x"'));
+    assert.deepEqual(result.errors, [], expression);
+    assert.ok(result.warnings.every(item => item.code !== 'W0011'), expression);
+  }
+});
+
 test('compile diagnostics show the failing source for errors, warnings and notices', () => {
   const result = compileProject(work('say scor\n      costume = "absent"', 'var score = 0'));
   const error = result.errors.find(item => item.message.includes("'scor'"))!;
@@ -302,4 +319,16 @@ end`);
   const emittedVariables = manyVariables.project!.variables.filter(variable => variable.variableType !== 'list').length;
   assert.match(lookup.message, new RegExp(`변수 ${emittedVariables}개.*선형 검색`));
   assert.match(lookup.help!, /실제 작품을 프로파일.*무작정 정렬/);
+});
+
+test('speech recognition compiles to native Entry AI blocks and rejects unsupported languages', () => {
+  const result = compileProject(work('voice_record("Kor")\n      say voice_text'));
+  assert.deepEqual(result.errors, []);
+  assert.ok(!result.warnings.some(item => item.message.includes('voice_record')));
+  assert.ok(result.project!.aiUtilizeBlocks.includes('stt'));
+  const blocks = JSON.stringify(result.project);
+  assert.match(blocks, /speech_to_text_convert/);
+  assert.match(blocks, /speech_to_text_get_value/);
+  const invalid = compileProject(work('voice_record("Rus")'));
+  assert.ok(invalid.errors.some(item => item.message.includes('Kor')));
 });

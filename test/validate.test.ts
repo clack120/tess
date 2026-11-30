@@ -265,6 +265,7 @@ test('상태 값 · 내장 함수 · 오브젝트 속성은 경고하지 않는�
     say nickname
     say block_count
     say answer
+    say boolean_value(true)
     if mouse_down and clicked and boost_mode and touchable: continue end
     x += 1
     effect_alpha = 20

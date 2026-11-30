@@ -8,6 +8,7 @@
   },
   "include": [
     "src/web/**/*.ts",
+    "src/offline/**/*.ts",
     "src/render/**/*.ts",
     "src/audio/**/*.ts",
     "src/collision/**/*.ts",

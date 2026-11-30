@@ -19,6 +19,7 @@
     "build:grammar": "bun editors/vscode/build-grammar.ts",
     "build:zed": "bun editors/zed/build.ts",
     "entropy-vm": "bun packages/vm/src/node/cli.ts",
+    "build:offline": "bun packages/vm/build-offline.ts",
     "build:extension": "bun packages/extension/build.ts",
     "watch:extension": "bun packages/extension/watch.ts"
   },

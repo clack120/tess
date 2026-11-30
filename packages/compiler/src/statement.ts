@@ -1296,6 +1296,14 @@ function rejectRuntimeTransparent(name: string, node: Node, ctx: Context): null 
 
 function compileCallStatement(node: ExpressionStatementNode, ctx: Context): EntryBlock[] {
   const call = node.expression;
+  if (call.callee === 'voice_record') {
+    const language = call.arguments[0];
+    if (call.arguments.length !== 1 || language?.type !== 'String' || !['Kor', 'Eng', 'Jpn'].includes(language.value)) {
+      return blocksOf([ctx.error(call, 'voice_record() 에는 "Kor", "Eng", "Jpn" 중 하나를 지정하세요.')]);
+    }
+    ctx.aiUtilizeBlocks.add('stt');
+    return [ctx.block('speech_to_text_convert', [language.value, null])];
+  }
   const fn = ctx.functionByName.get(call.callee);
   if (!fn) {
     return blocksOf([BUILTIN_FUNCTIONS.has(call.callee)

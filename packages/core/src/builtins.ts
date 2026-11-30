@@ -10,12 +10,14 @@ export const STATE_VALUES = new Set([
   "nickname",
   "timer",
   "answer",
+  "voice_text",
   "block_count",
   "costume_number",
   "can_save",
 ]);
 
 export const BUILTIN_FUNCTIONS = new Set([
+  "voice_record",
   "entry_value",
   "key_down",
   "touching",
@@ -52,6 +54,7 @@ export const BUILTIN_FUNCTIONS = new Set([
   "distance",
   "block_count",
   "text_content",
+  "boolean_value",
   "length",
   "slice",
   "count",

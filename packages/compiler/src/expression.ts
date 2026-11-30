@@ -60,6 +60,7 @@ const STATE_BLOCKS: Record<string, string> = {
   nickname: 'get_nickname',
   timer: 'get_project_timer_value',
   answer: 'get_canvas_input_value',
+  voice_text: 'speech_to_text_get_value',
 };
 
 const PROPERTY_COORDINATES: Record<string, string> = {
@@ -145,7 +146,8 @@ function compileIdentifier(node: Node & { name: string }, ctx: Context): EntryBl
     ]);
   }
   if (Object.hasOwn(STATE_BLOCKS, name)) {
-    const slots: Record<string, number> = { get_nickname: 0, get_user_name: 0, get_project_timer_value: 2 };
+    if (name === 'voice_text') ctx.aiUtilizeBlocks.add('stt');
+    const slots: Record<string, number> = { speech_to_text_get_value: 0, get_nickname: 0, get_user_name: 0, get_project_timer_value: 2 };
     const count = slots[STATE_BLOCKS[name]!] ?? 1;
     return ctx.block(STATE_BLOCKS[name]!, new Array(count).fill(null));
   }
@@ -375,6 +377,14 @@ function compileComparison(node: BinaryNode, ctx: Context): EntryBlock | null {
     }
     const check = ctx.block('is_current_device_type', [deviceCheck]);
     return node.operator === '==' ? check : ctx.block('boolean_not', [null, check, null]);
+  }
+
+  if ((node.operator === '==' || node.operator === '!=') && [node.left, node.right].some((value) =>
+    value.type === 'String' && value.value.length > 0 && value.value.trim().length === 0)) {
+    ctx.warn(node, '공백 문자열을 비교하면 Entry가 숫자 0으로 바꾸므로 다른 공백이나 0과 같아질 수 있습니다.', {
+      code: 'W0011',
+      help: '문자 그대로 비교하려면 양쪽에 숫자가 아닌 접두사를 붙이세요. 예: join("#", 값) == "#\\n". 빈 문자열을 검사하려면 length(값) == 0도 사용할 수 있습니다.',
+    });
   }
 
   const left = compileValue(node.left, ctx);

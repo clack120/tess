@@ -260,6 +260,7 @@ test('무대 배치가 바뀌면 엔트리가 캐시한 캔버스 위치를 새�
 
     const layout = ui.slice(ui.indexOf('function layoutCanvas()'), ui.indexOf('window.addEventListener(\'resize\''));
     assert.match(layout, /refreshBoundRect\(\);/);
+    assert.match(layout, /workspace\.querySelector\(["']\.entryEngine["']\)/);
     // Measure final stage bounds after the panel transition ends.
     assert.match(ui, /propertyName === ['"]padding-right['"]/);
   });

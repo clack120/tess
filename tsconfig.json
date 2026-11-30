@@ -19,6 +19,7 @@
     "**/node_modules",
     "packages/player/src/debug-ui.ts",
     "packages/vm/src/web/**/*.ts",
+    "packages/vm/src/offline/**/*.ts",
     "packages/vm/src/render/**/*.ts",
     "packages/vm/src/audio/**/*.ts",
     "packages/extension/src/**/*.ts"

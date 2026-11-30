@@ -2081,7 +2081,7 @@ const entryLayoutCanvas = function layoutCanvas() {
   const workspace = document.getElementById("workspace");
   const canvas = document.getElementById("entryCanvas");
   if (!workspace || !canvas) return;
-  const engineBar = document.querySelector(".entryEngine");
+  const engineBar = workspace.querySelector(".entryEngine");
   const engineHeight = engineBar ? engineBar.getBoundingClientRect().height : 0;
   // Exclude panel padding because clientWidth includes it.
   const panelWidth =
