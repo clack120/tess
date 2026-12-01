@@ -9,6 +9,8 @@ const DIALOG_BG = '#ffffff';
 const MONITOR_VARIABLE = '#4f80ff';
 const MONITOR_ANSWER = '#F57DF1';
 const MONITOR_TIMER = '#f4af18';
+// Entry's speech recognition (`stt`) monitor value box.
+const MONITOR_STT = '#8222ff';
 const MONITOR_FAMILY = 'Nanum Gothic, sans-serif';
 const MONITOR_BORDER = '#aac5d5';
 const MONITOR_BG = '#ffffff';
@@ -71,6 +73,8 @@ const MONITOR_MIN_WIDTH = 90;
 // Use Entry's built-in monitor positions when the project omits them.
 const ANSWER_HOME = { x: 150, y: -100 };
 const TIMER_HOME = { x: 134, y: -70 };
+// Entry never saves the stt variable, so it always starts here.
+const STT_HOME = { x: -230, y: -105 };
 
 interface DialogView {
   root: Container;
@@ -149,6 +153,8 @@ export class Overlay {
   private readonly scrolled = new Map<Variable, number>();
   private answerMonitor: MonitorView | null = null;
   private timerMonitor: MonitorView | null = null;
+  private sttMonitor: MonitorView | null = null;
+  private stt: { value: () => string | number; name: () => string; visible: () => boolean } | null = null;
   private answerValue: () => string | number = () => '';
   private answerShown: () => boolean = () => false;
   private timerValue: () => number = () => 0;
@@ -194,7 +200,9 @@ export class Overlay {
     timer: () => number;
     timerVisible: () => boolean;
     scene: () => string;
+    stt?: { value: () => string | number; name: () => string; visible: () => boolean };
   }): void {
+    this.stt = options.stt ?? null;
     this.variables = options.variables;
     this.ownerName = options.ownerName ?? (() => null);
     this.ownerScene = options.ownerScene ?? (() => null);
@@ -374,6 +382,8 @@ export class Overlay {
     this.answerMonitor = null;
     this.timerMonitor?.root.destroy({ children: true, context: true });
     this.timerMonitor = null;
+    this.sttMonitor?.root.destroy({ children: true, context: true });
+    this.sttMonitor = null;
   }
 
   // Remove orphaned clone bubbles so they cannot survive stop and restart.
@@ -955,6 +965,13 @@ export class Overlay {
       );
     } else if (this.timerMonitor) {
       this.timerMonitor.root.visible = false;
+    }
+    if (this.stt?.visible()) {
+      this.sttMonitor ??= this.makeMonitor();
+      this.sttMonitor.root.visible = true;
+      this.drawValueMonitor(this.sttMonitor, this.stt.name(), String(this.stt.value()), STT_HOME.x, STT_HOME.y, MONITOR_STT);
+    } else if (this.sttMonitor) {
+      this.sttMonitor.root.visible = false;
     }
   }
 

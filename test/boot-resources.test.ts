@@ -23,6 +23,7 @@ function setup(t: any, phase: 'init' | 'compile' | 'save' | 'assets') {
     navigator: { userAgent: '', maxTouchPoints: 0 }, AbortController, PixiRenderer: Renderer, setAssetCache() {}, beginAssetBulk() {}, endAssetBulk() {},
     WebAudioEngine: class { retain() {} unlock() {} async preload() {} close() { calls.closed++; } }, EntryTtsEngine: class {}, EntryTranslator: class {},
     EntryExpansionReader: class {},
+    BrowserSpeechInput: class { close() {} },
     Vm: class { targets = []; currentSceneId = ''; save = { host: null, async load() { if (phase === 'save') await blocked; } };
       async loadAsync() { if (phase === 'compile') await blocked; } setStartScene() {} stop() { calls.stopped++; } },
   });

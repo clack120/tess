@@ -21,7 +21,7 @@ async function setup(t: any, failSettings = false, early = false) {
   const source = stripTypes(fs.readFileSync(new URL('../packages/extension/src/native-content.ts', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '');
   if (early) w.document.documentElement.remove();
-  w.eval(`(() => { const CACHE_KEY='assetCache', CACHE_CLEAR_KEY='assetCacheClear', CACHE_SIZE_KEY='assetCacheSize', ENABLED_KEY='enabled', SVG_KEY='svg', ESCAPE_KEY='grabEscape'; ${source} })()`);
+  w.eval(`(() => { const CACHE_KEY='assetCache', CACHE_CLEAR_KEY='assetCacheClear', CACHE_SIZE_KEY='assetCacheSize', ENABLED_KEY='enabled', SVG_KEY='svg', ESCAPE_KEY='grabEscape', STT_SERVER_KEY='sttServer'; ${source} })()`);
   const settle = () => new Promise(resolve => setImmediate(resolve));
   await settle();
   return { w, messages, settle, runner: () => w.document.querySelector('script[src="/extension/page/editor.js"]') };

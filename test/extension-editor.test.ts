@@ -52,6 +52,7 @@ async function setup(t: any, delay = false) {
       { ...picture, fileurl: 'normalized' })) },
   })) });
   w.signedInUser = () => null;
+  w.speechServer = () => "";
   w.compactLargeProject = compactLargeProject;
   w.PROJECT_JSON_LIMIT = PROJECT_JSON_LIMIT;
   w.setAssetCache = (on: boolean) => { w.cacheAssets = on; };

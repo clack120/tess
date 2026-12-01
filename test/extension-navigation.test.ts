@@ -35,7 +35,7 @@ async function setup(t: any, mode: 'extension' | 'userscript' = 'extension') {
   const positioning = source('player-parent.ts').replace(/^export /gm, '');
   if (mode === 'extension') {
     w.eval(`(() => { ${source('page/main.ts')} })()`);
-    w.eval(`(() => { ${positioning}\nconst ENABLED_KEY='enabled', SVG_KEY='svg', CACHE_KEY='assetCache', CACHE_SIZE_KEY='assetCacheSize', CACHE_CLEAR_KEY='assetCacheClear', ESCAPE_KEY='grabEscape'; ${source('content.ts')} })()`);
+    w.eval(`(() => { ${positioning}\nconst ENABLED_KEY='enabled', SVG_KEY='svg', CACHE_KEY='assetCache', CACHE_SIZE_KEY='assetCacheSize', CACHE_CLEAR_KEY='assetCacheClear', ESCAPE_KEY='grabEscape', STT_SERVER_KEY='sttServer'; ${source('content.ts')} })()`);
   } else {
     w.eval(`(() => { ${positioning}\nconst ENTROPY_PLAYER_CSS = '', clearAssetCache = async () => {}; ${source('userscript.ts')} })()`);
   }

@@ -1305,7 +1305,7 @@ function compileCallStatement(node: ExpressionStatementNode, ctx: Context): Entr
     if (call.arguments.length !== 1 || language?.type !== 'String' || !['Kor', 'Eng', 'Jpn'].includes(language.value)) {
       return blocksOf([ctx.error(call, 'voice_record() 에는 "Kor", "Eng", "Jpn" 중 하나를 지정하세요.')]);
     }
-    ctx.aiUtilizeBlocks.add('stt');
+    ctx.aiUtilizeBlocks.add('audio');
     return [ctx.block('speech_to_text_convert', [language.value, null])];
   }
   const fn = ctx.functionByName.get(call.callee);

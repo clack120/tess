@@ -10,8 +10,8 @@ import {
   type Variable,
 } from './model.ts';
 import { cellToRowCol, columnIndex } from './table.ts';
-import { GUEST } from './engine.ts';
-import type { Vm } from './engine.ts';
+import { GUEST, STT_NAME } from './engine.ts';
+import type { SpeechLanguage, Vm } from './engine.ts';
 import { RuntimeBlockError } from './diagnostics.ts';
 
 type TableRef = number | string;
@@ -100,6 +100,8 @@ function* settle<T>(answer: Promise<T>, fallback?: T): Generator<number, T> {
   return fallback === undefined ? value! : value || fallback;
 }
 
+const STT_LANGUAGES: Record<SpeechLanguage, string> = { Kor: '한국어', Eng: '영어', Jpn: '일본어' };
+
 function factorial(n: number): number {
   let result = 1;
   for (let i = 2; i <= n; i += 1) {
@@ -128,6 +130,16 @@ function ensureBrush(entity: Entity, which: 'brush' | 'paint'): BrushState {
 
 export function createOps(vm: Vm) {
   let activeQuestion: object | null = null;
+  // Entry opens the microphone before every audio block and fails with its microphone message.
+  function* openMicrophone(blockType: string): Generator<number, void> {
+    const input = vm.speechInput;
+    if (!input) return;
+    let failed = false;
+    yield* settle(input.open().catch(() => { failed = true; }));
+    if (failed) {
+      throw new RuntimeBlockError('마이크가 연결되어 있는지 확인해 주세요.', blockType, {}, 'microphone');
+    }
+  }
   function pen(entity: Entity): void {
     const brush = entity.brush;
     if (brush && !brush.stop) {
@@ -861,6 +873,50 @@ export function createOps(vm: Vm) {
 
     answer(): string | number {
       return vm.answer;
+    },
+
+    // Entry's speech recognition blocks (`AI_UTILIZE_BLOCK.audio`).
+    *checkMicrophone(): Generator<number, boolean> {
+      const input = vm.speechInput;
+      return input ? yield* settle(input.hasInput(), false) : false;
+    },
+
+    *microphoneVolume(): Generator<number, number> {
+      yield* openMicrophone('get_microphone_volume');
+      return vm.speechInput?.volume ?? -1;
+    },
+
+    // `seconds` is null for the convert block, which stops when the speaker does (at most a minute).
+    *speechToText(language: string, seconds: number | null): Generator<number, void> {
+      const blockType = seconds === null ? 'speech_to_text_convert' : 'timed_speech_to_text_convert';
+      yield* openMicrophone(blockType);
+      // Entry returns at once while another recognition runs.
+      if (vm.sttRecording) return;
+      const lang: SpeechLanguage = language === 'Eng' || language === 'Jpn' ? language : 'Kor';
+      vm.sttName = `${STT_NAME}:${STT_LANGUAGES[lang]}`;
+      const input = vm.speechInput;
+      if (!input) {
+        vm.sttValue = '-';
+        return;
+      }
+      // The recording outlives this script like Entry's; only a project stop aborts it.
+      const controller = new AbortController();
+      vm.sttRecording = controller;
+      const limit = seconds === null ? 60_000 : Math.min(60, Math.max(1, seconds)) * 1000;
+      const recording = input.recognize(lang, limit, seconds !== null, controller.signal).catch(() => '').then((text) => {
+        if (vm.sttRecording === controller) vm.sttRecording = null;
+        // A stop that ended this recording also reset the monitor; keep that reset.
+        if (!controller.signal.aborted) vm.sttValue = text || '-';
+      });
+      yield* settle(recording);
+    },
+
+    sttValue(): string | number {
+      return vm.sttValue;
+    },
+
+    showSpeechText(visible: boolean): void {
+      vm.sttVisible = visible;
     },
 
     showAnswer(visible: boolean): void {

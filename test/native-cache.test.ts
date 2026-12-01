@@ -172,7 +172,7 @@ test('workspace bridges live runner settings and saves without echoing its own r
     postMessage: (message: unknown) => { messages.push(message); } };
   const context = vm.createContext({
     CACHE_KEY: 'assetCache', CACHE_CLEAR_KEY: 'assetCacheClear', CACHE_SIZE_KEY: 'assetCacheSize',
-    ENABLED_KEY: 'enabled', SVG_KEY: 'svg', ESCAPE_KEY: 'grabEscape',
+    ENABLED_KEY: 'enabled', SVG_KEY: 'svg', ESCAPE_KEY: 'grabEscape', STT_SERVER_KEY: 'sttServer',
     api: { storage: { onChanged: { addListener: (fn: typeof changed) => { changed = fn; } } },
       runtime: { getURL: (path: string) => path, sendMessage: async (message: unknown) => { saves.push(message); return { ok: true }; } } },
     readSettings: () => new Promise(resolve => { finishSettings = resolve; }),

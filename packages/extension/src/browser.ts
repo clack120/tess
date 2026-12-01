@@ -41,6 +41,8 @@ export const SVG_KEY = 'svg';
 export const CACHE_KEY = 'assetCache';
 export const CACHE_CLEAR_KEY = 'assetCacheClear';
 export const CACHE_SIZE_KEY = 'assetCacheSize';
+// '' uses Entry's speech recognition server; otherwise a local transcription server URL.
+export const STT_SERVER_KEY = 'sttServer';
 // No popup control yet; set this storage key to false to let Escape reach the browser and page.
 export const ESCAPE_KEY = 'grabEscape';
 
@@ -50,6 +52,7 @@ export interface Settings {
   cache: boolean;
   cacheClear: number;
   escape: boolean;
+  sttServer: string;
 }
 
 export async function readSettings(): Promise<Settings> {
@@ -59,6 +62,7 @@ export async function readSettings(): Promise<Settings> {
     [CACHE_KEY]: false,
     [CACHE_CLEAR_KEY]: 0,
     [ESCAPE_KEY]: true,
+    [STT_SERVER_KEY]: '',
   });
   return {
     enabled: stored[ENABLED_KEY] !== false,
@@ -66,9 +70,10 @@ export async function readSettings(): Promise<Settings> {
     cache: stored[CACHE_KEY] === true,
     cacheClear: Number(stored[CACHE_CLEAR_KEY]) || 0,
     escape: stored[ESCAPE_KEY] !== false,
+    sttServer: typeof stored[STT_SERVER_KEY] === 'string' ? stored[STT_SERVER_KEY] : '',
   };
 }
 
-export async function write(key: string, value: boolean): Promise<void> {
+export async function write(key: string, value: boolean | string): Promise<void> {
   await api.storage.local.set({ [key]: value });
 }

@@ -7,6 +7,7 @@ import { EXTRAS_DIALOG_STYLE } from "../../../vm/src/web/extras.ts";
 import { fetchWork, thumbUrl } from "./entry-project.ts";
 import { bridgeSaveStore } from "./save-bridge.ts";
 import { CloudClient } from "./cloud.ts";
+import { speechServer } from "./speech-server.ts";
 import { mountInspector } from "../../../vm/src/web/inspector.ts";
 
 import { signedInUser } from "./signed-in.ts";
@@ -371,6 +372,7 @@ export function mountPlayer(
         svg,
         get cacheAssets() { return cacheAssets; },
         grabEscape,
+        speechServer,
         user: signedInUser(),
         tableColumnName: (window as Window & { Lang?: { DataAnalytics?: { new_attribute?: string } } })
           .Lang?.DataAnalytics?.new_attribute,

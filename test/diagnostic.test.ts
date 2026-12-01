@@ -325,7 +325,7 @@ test('speech recognition compiles to native Entry AI blocks and rejects unsuppor
   const result = compileProject(work('voice_record("Kor")\n      say voice_text'));
   assert.deepEqual(result.errors, []);
   assert.ok(!result.warnings.some(item => item.message.includes('voice_record')));
-  assert.ok(result.project!.aiUtilizeBlocks.includes('stt'));
+  assert.ok(result.project!.aiUtilizeBlocks.includes('audio'));
   const blocks = JSON.stringify(result.project);
   assert.match(blocks, /speech_to_text_convert/);
   assert.match(blocks, /speech_to_text_get_value/);

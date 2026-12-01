@@ -3,6 +3,7 @@ import { PixiRenderer } from '../render/renderer.ts';
 import { EntryTtsEngine, WebAudioEngine } from '../audio/sound.ts';
 import { EntryTranslator } from './translate.ts';
 import { EntryExpansionReader } from './expansion.ts';
+import { BrowserSpeechInput } from './speech-input.ts';
 import { mountChartWindow } from './chart-view.ts';
 import { LIST_MIN_SIZE } from '../render/overlay.ts';
 import { setStageSize, stage, type Entity, type Sound } from '../runtime/model.ts';
@@ -46,6 +47,9 @@ export interface BootOptions {
   user?: EntryUser | null;
   tableColumnName?: string;
   kernel?: boolean;
+  // Speech recognition server read at each recognition: '' uses Entry's (`/vc`), otherwise a
+  // local whisper.cpp `/inference` or OpenAI-compatible `/v1/audio/transcriptions` URL.
+  speechServer?: () => string;
   onProgress?(loaded: number, total: number): void;
   // Omitted uses browser storage; null keeps shared values in VM memory only.
   store?: VariableStore | null;
@@ -267,6 +271,9 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
     });
     const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     const deviceType = /Mobi|Android/i.test(navigator.userAgent) ? 'mobile' : 'desktop';
+    // The microphone opens only when a speech block first runs.
+    const speechInput = new BrowserSpeechInput(options.speechServer);
+    cleanups.push(() => speechInput.close());
     const vm = new Vm({
       liveEditing: options.liveEditing,
       renderer,
@@ -274,6 +281,7 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
       speech: new EntryTtsEngine(),
       translator: new EntryTranslator(),
       expansion: new EntryExpansionReader(),
+      speechInput,
       fps: options.fps,
       boost,
       touch,
@@ -310,6 +318,7 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
         timer: () => vm.timerValue(),
         timerVisible: () => vm.timerVisible,
         scene: () => vm.currentSceneId,
+        stt: { value: () => vm.sttValue, name: () => vm.sttName, visible: () => vm.sttVisible },
       });
       // Wait for assets by default; opting out allows missing costumes and late sound loads during execution.
       const sounds = vm.targets.flatMap((target) => target.sounds);

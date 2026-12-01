@@ -1,4 +1,4 @@
-import { api, readSettings, write, ENABLED_KEY, SVG_KEY, CACHE_KEY, CACHE_SIZE_KEY, CACHE_CLEAR_KEY } from '../browser.ts';
+import { api, readSettings, write, ENABLED_KEY, SVG_KEY, CACHE_KEY, CACHE_SIZE_KEY, CACHE_CLEAR_KEY, STT_SERVER_KEY } from '../browser.ts';
 import {
   clearWorks, exportAll, exportName, importAll, listWorks, removeWork, type SavedSummary,
 } from '../store-db.ts';
@@ -16,6 +16,8 @@ const exportButton = document.getElementById('export') as HTMLButtonElement;
 const importButton = document.getElementById('import') as HTMLButtonElement;
 const file = document.getElementById('file') as HTMLInputElement;
 const savesNote = document.getElementById('saves-note') as HTMLElement;
+const sttServer = document.getElementById('stt-server') as HTMLInputElement;
+const sttNote = document.getElementById('stt-note') as HTMLElement;
 const state = document.getElementById('state') as HTMLElement;
 const note = document.getElementById('note') as HTMLElement;
 
@@ -60,6 +62,18 @@ cache.addEventListener('change', () => {
   void write(CACHE_KEY, cache.checked);
 });
 
+// Only http(s) URLs are kept; an empty field returns to Entry's recognizer.
+sttServer.addEventListener('change', () => {
+  const value = sttServer.value.trim();
+  let valid = value === '';
+  try {
+    valid ||= ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch { /* not a URL */ }
+  sttNote.hidden = valid;
+  sttNote.textContent = valid ? '' : 'http:// 또는 https:// 주소를 넣어 주세요.';
+  if (valid) void write(STT_SERVER_KEY, value);
+});
+
 // Cache writes arrive through extension storage while the popup is open.
 function paintCacheSize(value: unknown): void {
   const size = value as { count?: number; bytes?: number } | null;
@@ -86,6 +100,7 @@ api.storage.onChanged.addListener((changes, area) => {
 void readSettings().then((settings) => {
   svg.checked = settings.svg;
   cache.checked = settings.cache;
+  sttServer.value = settings.sttServer;
   paint(settings.enabled);
 });
 

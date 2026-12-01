@@ -38,7 +38,7 @@ export function runtimeValue(value: unknown): RuntimeValue {
 export type RuntimeErrorCode =
   | 'missing_signal' | 'missing_variable' | 'missing_list' | 'list_index' | 'missing_table' | 'table_column'
   | 'table_cell' | 'table_insert_column' | 'invalid_increment' | 'math_domain'
-  | 'text_index' | 'text_range' | 'negative_repeat' | 'empty_question';
+  | 'text_index' | 'text_range' | 'negative_repeat' | 'empty_question' | 'microphone';
 
 export class RuntimeBlockError extends Error {
   readonly inputs: Record<string, RuntimeValue>;

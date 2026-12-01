@@ -663,6 +663,12 @@ export class Codegen {
         return line(`yield* O.askAndWait(e, ${this.raw(p[0])});`);
       case 'set_visible_answer':
         return line(`O.showAnswer(${this.field(p[0])} !== 'HIDE');`);
+      case 'speech_to_text_convert':
+        return line(`yield* O.speechToText(${this.field(p[0])}, null);`);
+      case 'timed_speech_to_text_convert':
+        return line(`yield* O.speechToText(${this.field(p[1])}, ${this.num(p[0])});`);
+      case 'set_visible_speech_to_text':
+        return line(`O.showSpeechText(${this.field(p[0])} === 'SHOW');`);
       case 'set_func_variable':
         return line(`L[${this.funcVarKey(p[0])}] = ${this.raw(p[1])};`);
 
@@ -1175,6 +1181,12 @@ export class Codegen {
         return { code: `O.listIncludes(e, ${this.varRef(p[1])}, ${this.str(p[3])})`, kind: 'bool' };
       case 'get_canvas_input_value':
         return { code: 'O.answer()', kind: 'any' };
+      case 'speech_to_text_get_value':
+        return { code: 'O.sttValue()', kind: 'any' };
+      case 'check_microphone':
+        return { code: '(yield* O.checkMicrophone())', kind: 'bool' };
+      case 'get_microphone_volume':
+        return { code: '(yield* O.microphoneVolume())', kind: 'num' };
       case 'get_func_variable':
         return { code: `L[${this.funcVarKey(p[0])}]`, kind: 'any' };
 

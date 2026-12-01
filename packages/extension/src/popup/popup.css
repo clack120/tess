@@ -205,6 +205,31 @@ body.is-off .runner-settings {
   line-height: 1.45;
 }
 
+.field {
+  display: block;
+  padding: 11px 12px;
+}
+
+.field input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.field input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.field + .saves-note { margin: 0; padding: 0 12px 10px; text-align: left; }
+
 .row-hint[hidden] {
   display: none;
 }

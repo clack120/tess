@@ -275,6 +275,8 @@ try {
     stageWidth: config.stageWidth,
     stageHeight: config.stageHeight,
     kernel: config.kernel,
+    // ?stt=<url> tries a local speech recognition server while developing.
+    speechServer: () => new URLSearchParams(location.search).get('stt') ?? '',
     // Load local assets behind the start button instead of blocking player construction.
     waitForAssets: false,
   });

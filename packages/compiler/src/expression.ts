@@ -146,7 +146,7 @@ function compileIdentifier(node: Node & { name: string }, ctx: Context): EntryBl
     ]);
   }
   if (Object.hasOwn(STATE_BLOCKS, name)) {
-    if (name === 'voice_text') ctx.aiUtilizeBlocks.add('stt');
+    if (name === 'voice_text') ctx.aiUtilizeBlocks.add('audio');
     const slots: Record<string, number> = { speech_to_text_get_value: 0, get_nickname: 0, get_user_name: 0, get_project_timer_value: 2 };
     const count = slots[STATE_BLOCKS[name]!] ?? 1;
     return ctx.block(STATE_BLOCKS[name]!, new Array(count).fill(null));

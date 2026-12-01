@@ -1,5 +1,5 @@
 // Blank the original iframe before loading, but keep its layout box for the replacement player.
-import { api, readSettings, ENABLED_KEY, SVG_KEY, CACHE_KEY, CACHE_SIZE_KEY, CACHE_CLEAR_KEY, ESCAPE_KEY } from './browser.ts';
+import { api, readSettings, ENABLED_KEY, SVG_KEY, CACHE_KEY, CACHE_SIZE_KEY, CACHE_CLEAR_KEY, ESCAPE_KEY, STT_SERVER_KEY } from './browser.ts';
 import { positionPlayerParent } from './player-parent.ts';
 
 const IFRAME_MARK = '/iframe/';
@@ -23,6 +23,11 @@ let escape = true;
 let injected = false;
 let lastPath = location.pathname;
 const held: Held[] = [];
+
+// Players read this at every recognition, so a change applies without reloading them.
+function setSttServer(value: unknown): void {
+  document.documentElement.dataset.entropyStt = typeof value === 'string' ? value : '';
+}
 
 function idOf(src: string): string | null {
   return /\/iframe\/([^/?#]+)/.exec(src)?.[1] ?? null;
@@ -216,6 +221,9 @@ api.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') {
     return;
   }
+  if (STT_SERVER_KEY in changes) {
+    setSttServer(changes[STT_SERVER_KEY]?.newValue);
+  }
   if (CACHE_CLEAR_KEY in changes) {
     cacheClear = Number(changes[CACHE_CLEAR_KEY]?.newValue) || 0;
     window.postMessage({ __entropy: 'scan', clear: cacheClear, live: true }, location.origin);
@@ -251,6 +259,7 @@ void readSettings().then((settings) => {
   cache = settings.cache;
   cacheClear = settings.cacheClear;
   escape = settings.escape;
+  setSttServer(settings.sttServer);
   applyAll();
 });
 

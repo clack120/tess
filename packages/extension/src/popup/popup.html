@@ -36,6 +36,16 @@
     </section>
 
     <section class="card">
+      <label class="field">
+        <span class="row-title">로컬 음성 인식 서버</span>
+        <span class="row-hint">비우면 엔트리 음성 인식(<code>/vc</code>)을 씁니다. whisper.cpp 서버의 <code>/inference</code>나 OpenAI 호환 <code>/v1/audio/transcriptions</code> 주소를 넣으면 음성을 그 서버로만 보냅니다.</span>
+        <input id="stt-server" type="url" inputmode="url" spellcheck="false" autocomplete="off"
+          placeholder="http://127.0.0.1:8080/inference">
+      </label>
+      <p id="stt-note" class="saves-note" role="status" hidden></p>
+    </section>
+
+    <section class="card">
       <label class="row">
         <span class="row-text">
           <span class="row-title">캐시 쓰기</span>

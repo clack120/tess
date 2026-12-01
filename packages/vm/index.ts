@@ -6,6 +6,8 @@ export type {
   EntryProjectLike,
   EntryUser,
   Renderer,
+  SpeechInput,
+  SpeechLanguage,
   VariableStore,
   VmError,
   VmOptions,

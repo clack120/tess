@@ -41,6 +41,8 @@ import { blockOfError, snapshotVm, RuntimeBlockError, type GeneratedTrace, type 
 // Entry floors the interval in milliseconds, so actual tick cadence can exceed the nominal rate.
 export const DEFAULT_FPS = 64;
 export const MAX_CLONES = 360;
+// Lang.template.voice_title_text
+export const STT_NAME = '음성 인식';
 
 export interface EntryProjectLike {
   objects: Array<Record<string, unknown>>;
@@ -51,6 +53,8 @@ export interface EntryProjectLike {
   tables?: Array<Record<string, unknown>>;
   speed?: number;
   name?: string;
+  // Entry shows the speech recognition monitor when this lists 'audio'.
+  aiUtilizeBlocks?: unknown;
 }
 
 export interface SpeechEngine {
@@ -64,6 +68,22 @@ export interface SpeechEngine {
 export interface Translator {
   translate(text: string, source: string, target: string): Promise<string>;
   detect(text: string): Promise<string>;
+}
+
+export type SpeechLanguage = 'Kor' | 'Eng' | 'Jpn';
+
+// Entry's speech recognition module (`AI_UTILIZE_BLOCK.audio`): one microphone per player.
+export interface SpeechInput {
+  // Opens the microphone once and keeps it open; rejects when it cannot be used.
+  open(): Promise<void>;
+  // Whether the browser lists an audio input. Opens the microphone first.
+  hasInput(): Promise<boolean>;
+  // Entry's level: the mean of the byte frequency data (0-255), or -1 before the microphone opens.
+  readonly volume: number;
+  // Resolves the recognized text, or '' when nothing was recognized, the time ran out or `signal` aborted.
+  // Without `timed`, recording ends when the speaker stops or after `limitMs`; with it, after exactly `limitMs`.
+  recognize(language: SpeechLanguage, limitMs: number, timed: boolean, signal: AbortSignal): Promise<string>;
+  close?(): void;
 }
 
 export interface ExpansionReader {
@@ -157,6 +177,8 @@ export interface VmOptions {
   translator?: Translator | null;
   // Browser hosts provide Entry's weather, festival, and safety data APIs.
   expansion?: ExpansionReader | null;
+  // Without a microphone host, recognition yields Entry's empty result '-'.
+  speechInput?: SpeechInput | null;
   // Use the host Entry label when naming new table columns.
   tableColumnName?: string;
   // Leave unset to use the project's speed.
@@ -219,6 +241,7 @@ export class Vm implements Project {
   speech: SpeechEngine | null;
   translator: Translator | null;
   expansion: ExpansionReader | null;
+  speechInput: SpeechInput | null;
   renderer: Renderer | null;
   audio: AudioEngine | null;
   readonly cast = cast;
@@ -242,6 +265,13 @@ export class Vm implements Project {
   frame = 0;
   answer: string | number = '';
   answerVisible = true;
+  // Entry's `sttValue` monitor: reset to these on every run.
+  sttValue: string | number = '-';
+  sttName = STT_NAME;
+  sttVisible = false;
+  sttVisibleAtLoad = false;
+  // The recognition in progress; Entry ignores convert blocks while one runs.
+  sttRecording: AbortController | null = null;
   question: string | null = null;
   pendingAnswer: string | null = null;
   pressedKeys = new Set<number>();
@@ -304,6 +334,7 @@ export class Vm implements Project {
     this.speech = options.speech ?? null;
     this.translator = options.translator ?? null;
     this.expansion = options.expansion ?? null;
+    this.speechInput = options.speechInput ?? null;
     this.tableColumnName = options.tableColumnName ?? '새로운 열';
     this.requestedFps = options.fps;
     this.frameRate = options.fps ?? DEFAULT_FPS;
@@ -369,6 +400,8 @@ export class Vm implements Project {
 
     this.answerVisible = false;
     this.timerVisible = false;
+    this.sttVisibleAtLoad = Array.isArray(project.aiUtilizeBlocks) && project.aiUtilizeBlocks.includes('audio');
+    this.sttVisible = this.sttVisibleAtLoad;
     this.variables = [];
     for (const raw of project.variables) {
       const type = String(raw.variableType ?? 'variable') as VariableKind;
@@ -1007,6 +1040,9 @@ export class Vm implements Project {
     this.audio?.stopAll();
     this.audio?.stopBgm();
     this.speech?.stop();
+    // Entry's `beforeStop` ends a recording with an empty result.
+    this.sttRecording?.abort();
+    this.sttRecording = null;
     // Clear audio pause state on stop or the next run can stay silent.
     this.audio?.resume?.();
     this.speech?.resume?.();
@@ -1050,6 +1086,9 @@ export class Vm implements Project {
       variable.loadSnapshot();
     }
     this.answer = '';
+    this.sttValue = '-';
+    this.sttName = STT_NAME;
+    this.sttVisible = this.sttVisibleAtLoad;
     this.errors = [];
     this.pendingMessages = [];
     this.openTable(null);

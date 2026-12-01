@@ -10,6 +10,7 @@ import { installLocalDownload } from './local-download.ts';
 import { setAssetCache } from '../../../vm/src/web/fetch-retry.ts';
 import { exportNativeProject } from './native-project.ts';
 import { loadYield } from '../../../vm/src/web/load-yield.ts';
+import { speechServer } from './speech-server.ts';
 
 interface Editor {
   type: string;
@@ -345,7 +346,7 @@ async function prepare(entry: Editor, snapshot: EditorSnapshot): Promise<void> {
           container: current.root, autoStart: false, keyTarget: current.root, boost: true,
           svg: current.svg, get cacheAssets() { return settings.cache; }, grabEscape: current.escape,
           store: { read: key => current.cloud?.read(key), write: (key, value) => current.cloud?.write(key, value) },
-          saveStore: bridgeSaveStore(id, document.title), user: signedInUser(),
+          saveStore: bridgeSaveStore(id, document.title), user: signedInUser(), speechServer,
           tableColumnName: (window as any).Lang?.DataAnalytics?.new_attribute,
           readAudioBuffer(sound) {
             const queue = entry.soundQueue;
