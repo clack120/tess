@@ -329,6 +329,18 @@ export function orOf(a: unknown, b: unknown): boolean {
   return Boolean(a) || Boolean(b);
 }
 
+// Legacy boolean blocks use getBooleanValue, which returns the converted number itself.
+export function legacyLogic(a: unknown, b: unknown, and: boolean): number | boolean {
+  const convert = (value: unknown): number | boolean => {
+    if (value === undefined) return false;
+    const number = Number(value);
+    return Number.isNaN(number) ? true : number;
+  };
+  const left = convert(a);
+  const right = convert(b);
+  return and ? left && right : left || right;
+}
+
 export function clamp(value: number, min: number, max: number): number {
   if (value > max) {
     return max;

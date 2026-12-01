@@ -689,6 +689,14 @@ export class Codegen {
       case 'text_change_bg_color':
         return line(`O.textBgColor(e, ${this.str(p[0])});`);
 
+      case 'sound_something':
+        return line(`O.playLegacySound(e, ${this.field(p[0])});`);
+      case 'sound_something_second':
+        return line(`O.playLegacySound(e, ${this.field(p[0])}, ${this.num(p[1])});`);
+      case 'sound_something_wait':
+        return line(`yield* O.playLegacySoundWait(e, ${this.field(p[0])});`);
+      case 'sound_something_second_wait':
+        return line(`yield* O.playLegacySoundWait(e, ${this.field(p[0])}, function* () { return ${this.num(p[1])}; });`);
       case 'sound_something_with_block':
         return line(`O.playSound(e, ${this.str(p[0])});`);
       case 'sound_something_second_with_block':
@@ -1058,13 +1066,13 @@ export class Codegen {
         return { code: `Math.floor(${this.num(p[0])} / ${this.num(p[2])})`, kind: 'num' };
       // Legacy arithmetic stores operands at indices 0 and 2.
       case 'calc_plus':
-        return { code: `C.calcPlus(${this.numeral(p[0])}, ${this.numeral(p[2])})`, kind: 'any' };
+        return { code: `(${this.num(p[0])} + ${this.num(p[2])})`, kind: 'num' };
       case 'calc_minus':
-        return { code: `C.subNum(${this.num(p[0])}, ${this.num(p[2])})`, kind: 'num' };
+        return { code: `(${this.num(p[0])} - ${this.num(p[2])})`, kind: 'num' };
       case 'calc_times':
-        return { code: `C.mulNum(${this.num(p[0])}, ${this.num(p[2])})`, kind: 'num' };
+        return { code: `(${this.num(p[0])} * ${this.num(p[2])})`, kind: 'num' };
       case 'calc_divide':
-        return { code: `C.divNum(${this.num(p[0])}, ${this.num(p[2])})`, kind: 'num' };
+        return { code: `(${this.num(p[0])} / ${this.num(p[2])})`, kind: 'num' };
       // Resolve FIRST, LAST, and RANDOM only at list read slots.
       case 'options_for_list':
         return { code: this.field(p[0]), kind: 'str' };
@@ -1149,17 +1157,17 @@ export class Codegen {
               : `C.orOf(${this.raw(p[0])}, ${this.raw(p[2])})`,
           kind: 'bool',
         };
-      // Legacy and/or blocks also evaluate both sides.
+      // Legacy blocks use getBooleanValue, retaining numeric results.
       case 'boolean_and':
-        return { code: `C.andOf(${this.raw(p[0])}, ${this.raw(p[2])})`, kind: 'bool' };
+        return { code: `C.legacyLogic(${this.raw(p[0])}, ${this.raw(p[2])}, true)`, kind: 'any' };
       case 'boolean_or':
-        return { code: `C.orOf(${this.raw(p[0])}, ${this.raw(p[2])})`, kind: 'bool' };
+        return { code: `C.legacyLogic(${this.raw(p[0])}, ${this.raw(p[2])}, false)`, kind: 'any' };
       case 'boolean_equal':
-        return { code: `C.cmpEqual(${this.numeral(p[0])}, ${this.numeral(p[2])})`, kind: 'bool' };
+        return { code: `(${this.str(p[0])} === ${this.str(p[2])})`, kind: 'bool' };
       case 'boolean_bigger':
-        return { code: `C.cmpGreater(${this.numeral(p[0])}, ${this.numeral(p[2])})`, kind: 'bool' };
+        return { code: `(${this.num(p[0])} > ${this.num(p[2])})`, kind: 'bool' };
       case 'boolean_smaller':
-        return { code: `C.cmpLess(${this.numeral(p[0])}, ${this.numeral(p[2])})`, kind: 'bool' };
+        return { code: `(${this.num(p[0])} < ${this.num(p[2])})`, kind: 'bool' };
       case 'boolean_not':
         return { code: `(!${this.bool(p[1])})`, kind: 'bool' };
       case 'is_boost_mode':

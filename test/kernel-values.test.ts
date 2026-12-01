@@ -230,3 +230,22 @@ end`);
   assert.equal(value(indexed[1], 'counter'), '1');
   assert.deepEqual(indexed[1].variables.find((item) => item.name === 'items')!.array.map((cell) => cell.data), ['0.100']);
 });
+
+
+test('boolean_value uses JavaScript truthiness in optimized functions', () => {
+  for (const [initial, expected] of [['0', 'TRUE'], [0, 'FALSE']] as const) {
+    const vms = pair(`var input = ${JSON.stringify(initial)}
+var output = 0
+function check() do
+  stop
+  return boolean_value(input)
+end
+object "actor":
+  when start do
+    output = check()
+  end
+end`);
+    advance(vms);
+    assert.equal(value(vms[1], 'output'), expected);
+  }
+});

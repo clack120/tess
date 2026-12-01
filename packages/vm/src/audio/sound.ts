@@ -7,6 +7,7 @@ interface Playing {
   source: AudioBufferSourceNode;
   gain: GainNode;
   entityId: string;
+  tracked: boolean;
   finish(): void;
 }
 
@@ -24,7 +25,7 @@ export class WebAudioEngine implements AudioEngine {
   private speed = 1;
   private paused = false;
   // Track pending loads so stops and scene changes also cancel sounds that have not started.
-  private readonly pending = new Set<{ entityId: string; bgm: boolean; live: boolean }>();
+  private readonly pending = new Set<{ entityId: string; bgm: boolean; live: boolean; tracked: boolean }>();
 
   constructor(readBuffer?: (sound: Sound) => AudioBuffer | undefined, context?: AudioContext) {
     this.readBuffer = readBuffer;
@@ -137,19 +138,21 @@ export class WebAudioEngine implements AudioEngine {
     return job;
   }
 
-  play(sound: Sound, entityId: string, startMs = 0, durationMs?: number): (() => void) | void {
+  play(sound: Sound, entityId: string, startMs = 0, durationMs?: number, tracked = true): (() => void) | void {
     if (!sound.duration) return;
     const context = this.ensure(true);
     if (!context) {
       return;
     }
     const buffer = this.buffers.get(sound.fileurl);
+    const volume = this.volume;
+    const speed = this.speed;
     if (!buffer) {
-      const ticket = this.ticket(entityId, false);
+      const ticket = this.ticket(entityId, false, tracked);
       let entry: Playing | undefined;
       void this.buffer(sound).then((loaded) => {
         if (this.claim(ticket) && loaded) {
-          entry = this.start(loaded, entityId, startMs, durationMs, false);
+          entry = this.start(loaded, entityId, startMs, durationMs, false, tracked, volume, speed);
         }
       });
       return () => {
@@ -158,7 +161,7 @@ export class WebAudioEngine implements AudioEngine {
         if (entry) this.stopEntry(entry);
       };
     }
-    const entry = this.start(buffer, entityId, startMs, durationMs, false);
+    const entry = this.start(buffer, entityId, startMs, durationMs, false, tracked, volume, speed);
     return () => { if (entry) this.stopEntry(entry); };
   }
 
@@ -180,18 +183,18 @@ export class WebAudioEngine implements AudioEngine {
     this.start(buffer, '', 0, undefined, true);
   }
 
-  private ticket(entityId: string, bgm: boolean) {
-    const item = { entityId, bgm, live: true };
+  private ticket(entityId: string, bgm: boolean, tracked = true) {
+    const item = { entityId, bgm, live: true, tracked };
     this.pending.add(item);
     return item;
   }
 
-  private claim(item: { entityId: string; bgm: boolean; live: boolean }): boolean {
+  private claim(item: { entityId: string; bgm: boolean; live: boolean; tracked: boolean }): boolean {
     this.pending.delete(item);
     return item.live;
   }
 
-  private cancel(matches: (item: { entityId: string; bgm: boolean }) => boolean): void {
+  private cancel(matches: (item: { entityId: string; bgm: boolean; tracked: boolean }) => boolean): void {
     for (const item of this.pending) {
       if (matches(item)) {
         item.live = false;
@@ -207,6 +210,9 @@ export class WebAudioEngine implements AudioEngine {
     startMs: number,
     durationMs: number | undefined,
     bgm: boolean,
+    tracked = true,
+    volume = this.volume,
+    speed = this.speed,
   ): Playing | undefined {
     const context = this.ensure(true);
     if (!context || !this.master) {
@@ -216,12 +222,13 @@ export class WebAudioEngine implements AudioEngine {
     if (!duration) return;
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.playbackRate.value = bgm ? 1 : this.speed;
+    source.playbackRate.value = bgm ? 1 : tracked ? this.speed : speed;
     const gain = context.createGain();
+    if (!bgm && !tracked) gain.gain.value = volume;
     source.connect(gain);
-    gain.connect(bgm ? context.destination : this.master);
+    gain.connect(bgm || !tracked ? context.destination : this.master);
     const offset = Math.max(0, startMs || 0) / 1000;
-    const entry: Playing = { source, gain, entityId, finish: () => {
+    const entry: Playing = { source, gain, entityId, tracked, finish: () => {
       source.onended = null;
       source.disconnect?.();
       gain.disconnect?.();
@@ -242,9 +249,9 @@ export class WebAudioEngine implements AudioEngine {
 
   // Stopping sounds leaves background music playing, matching Entry.
   stopAll(): void {
-    this.cancel((item) => !item.bgm);
+    this.cancel((item) => !item.bgm && item.tracked);
     for (const entry of [...this.playing]) {
-      this.stopEntry(entry);
+      if (entry.tracked) this.stopEntry(entry);
     }
   }
 
@@ -264,6 +271,8 @@ export class WebAudioEngine implements AudioEngine {
     this.controller.abort();
     this.controller = new AbortController();
     this.stopAll();
+    this.cancel(() => true);
+    for (const entry of [...this.playing]) this.stopEntry(entry);
     this.stopBgm();
     this.buffers.clear();
     this.loading.clear();
@@ -273,18 +282,18 @@ export class WebAudioEngine implements AudioEngine {
   }
 
   stopEntity(entityId: string): void {
-    this.cancel((item) => !item.bgm && item.entityId === entityId);
+    this.cancel((item) => !item.bgm && item.tracked && item.entityId === entityId);
     for (const entry of [...this.playing]) {
-      if (entry.entityId === entityId) {
+      if (entry.tracked && entry.entityId === entityId) {
         this.stopEntry(entry);
       }
     }
   }
 
   stopExcept(entityId: string): void {
-    this.cancel((item) => !item.bgm && item.entityId !== entityId);
+    this.cancel((item) => !item.bgm && item.tracked && item.entityId !== entityId);
     for (const entry of [...this.playing]) {
-      if (entry.entityId !== entityId) {
+      if (entry.tracked && entry.entityId !== entityId) {
         this.stopEntry(entry);
       }
     }
@@ -322,7 +331,7 @@ export class WebAudioEngine implements AudioEngine {
   setSpeed(speed: number): void {
     this.speed = speed;
     for (const entry of this.playing) {
-      entry.source.playbackRate.value = speed;
+      if (entry.tracked) entry.source.playbackRate.value = speed;
     }
   }
 

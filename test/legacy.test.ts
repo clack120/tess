@@ -101,7 +101,7 @@ test('옛 블록은 되돌릴 때 지금 문법으로 옮겨지고 다시 컴파
     /reset timer/,
     /처음 = 기록\["FIRST"\]/,
     /remove 기록\[1\]/,
-    /값 = \(\(17 \/\/ 5\) % 2\)/,
+    /값 = entry_value\("calc_mod", entry_value\("calc_share", 17, 5\), 2\)/,
   ]) {
     assert.match(back.source, line, String(line));
   }
@@ -219,8 +219,10 @@ test('옛 연산 블록은 지금 연산자와 같은 값을 낸다', () => {
   const back = decompileProject(project, [], { inline: true });
   assert.deepEqual(back.warnings, [], back.warnings.join('\n'));
   for (const line of [
-    /값 = \(\(3 \* 4\) \+ \(\(10 - 4\) \/ 2\)\)/,
-    /if \(5 > 3\):/, /if \(5 < 3\):/, /if \(3 == 3\):/,
+    /값 = entry_value\("calc_plus", entry_value\("calc_times", 3, 4\), entry_value\("calc_divide", entry_value\("calc_minus", 10, 4\), 2\)\)/,
+    /if entry_value\("boolean_bigger", 5, 3\):/,
+    /if entry_value\("boolean_smaller", 5, 3\):/,
+    /if entry_value\("boolean_equal", 3, 3\):/,
   ]) {
     assert.match(back.source, line, String(line));
   }

@@ -902,8 +902,8 @@ test('팔레트에서 내려간 boolean_and · boolean_or 도 엔트리처럼 �
   vm.start();
   vm.tick();
   assert.equal(vm.unknownBlocks.size, 0);
-  assert.equal(String(vm.variables.find((v) => v.name === 'and')!.value), 'false');
-  assert.equal(String(vm.variables.find((v) => v.name === 'or')!.value), 'true');
+  assert.equal(String(vm.variables.find((v) => v.name === 'and')!.value), '0');
+  assert.equal(String(vm.variables.find((v) => v.name === 'or')!.value), '1');
 });
 
 test('색 고르개 블록은 고른 색을 값으로 돌려준다', () => {

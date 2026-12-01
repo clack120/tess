@@ -41,6 +41,15 @@ test('이벤트 블록으로 시작하는 스크립트를 만든다', () => {
   assert.equal(sketch(thread[1]), 'move_direction(number(10))');
 });
 
+test('구형 비교 블록은 불리언 조건으로 원본 형태를 유지한다', () => {
+  for (const type of ['boolean_equal', 'boolean_bigger', 'boolean_smaller', 'boolean_and', 'boolean_or']) {
+    const { thread } = compileScript(`wait entry_value("${type}", "03", "3")`);
+    assert.equal(thread[1].type, 'wait_until_true');
+    assert.equal(thread[1].params[0].type, type);
+    assert.equal(sketch(thread[1].params[0]), `${type}(text(03) text(3))`);
+  }
+});
+
 test('say / think 를 dialog 계열로 바꾼다', () => {
   const { thread } = compileScript('say "안녕"\nsay "안녕" for 2\nthink "음"');
   assert.equal(sketch(thread[1]), 'dialog(text(안녕) speak)');

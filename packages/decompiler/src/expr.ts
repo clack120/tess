@@ -10,6 +10,8 @@ export function conditionOf(block: any, ctx: DecompileContext): string {
 }
 
 export function isJudgement(block: any): boolean {
+  // These condition-shaped legacy blocks can return a numeric operand.
+  if (block?.type === 'boolean_and' || block?.type === 'boolean_or') return false;
   return isBooleanBlock(block);
 }
 
@@ -239,16 +241,14 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     }
     case 'get_x_coordinate': return 'x';
     case 'get_y_coordinate': return 'y';
-    case 'calc_mod': return `(${read(at(0))} % ${read(at(2))})`;
-    case 'calc_share': return `(${read(at(0))} // ${read(at(2))})`;
-    // Legacy arithmetic reads both operands as numbers, so + never concatenates.
-    case 'calc_plus': return `(${read(at(0))} + ${read(at(2))})`;
-    case 'calc_minus': return `(${read(at(0))} - ${read(at(2))})`;
-    case 'calc_times': return `(${read(at(0))} * ${read(at(2))})`;
-    case 'calc_divide': return `(${read(at(0))} / ${read(at(2))})`;
-    case 'boolean_equal': return `(${read(at(0))} == ${read(at(2))})`;
-    case 'boolean_bigger': return `(${read(at(0))} > ${read(at(2))})`;
-    case 'boolean_smaller': return `(${read(at(0))} < ${read(at(2))})`;
+    // Legacy blocks coerce their operands and use JavaScript arithmetic. Modern
+    // operators use BigNumber, and PLUS can concatenate nonnumeric values.
+    case 'calc_mod': case 'calc_share': case 'calc_plus': case 'calc_minus':
+    case 'calc_times': case 'calc_divide':
+      return `entry_value(${entropyString(block.type)}, ${read(at(0))}, ${read(at(2))})`;
+    // Legacy equality compares strings; ordering parses both values as numbers.
+    case 'boolean_equal': case 'boolean_bigger': case 'boolean_smaller':
+      return `entry_value(${entropyString(block.type)}, ${read(at(0))}, ${read(at(2))})`;
     // Entry resolves FIRST, LAST, and RANDOM in list index slots.
     case 'options_for_list': return entropyString(String(at(0) ?? 'FIRST'));
 
@@ -292,8 +292,9 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       const side = (i: number) => at(i) == null ? 'false' : read(at(i));
       return `(${side(0)} ${at(1) === 'AND' ? 'and' : 'or'} ${side(2)})`;
     }
-    case 'boolean_and': return `(${condition(at(0))} and ${condition(at(2))})`;
-    case 'boolean_or': return `(${condition(at(0))} or ${condition(at(2))})`;
+    // Unlike boolean_and_or, these use getBooleanValue and may return numbers.
+    case 'boolean_and': case 'boolean_or':
+      return `entry_value(${entropyString(block.type)}, ${condition(at(0))}, ${condition(at(2))})`;
     case 'boolean_not': {
       // Keep the Boolean cast when removing paired not blocks.
       let value = at(1);

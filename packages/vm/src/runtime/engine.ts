@@ -144,7 +144,7 @@ function sameCompileInput(left: CompileInput, right: CompileInput): boolean {
 }
 
 export interface AudioEngine {
-  play(sound: Sound, entityId: string, startMs?: number, durationMs?: number): (() => void) | void;
+  play(sound: Sound, entityId: string, startMs?: number, durationMs?: number, tracked?: boolean): (() => void) | void;
   playBgm(sound: Sound): void;
   stopBgm(): void;
   stopAll(): void;

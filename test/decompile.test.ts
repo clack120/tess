@@ -10,6 +10,26 @@ import { safeIdentifier } from '../packages/decompiler/src/ident.ts';
 
 const utf8 = (data: Uint8Array) => new TextDecoder('utf-8').decode(data);
 
+test('legacy arithmetic and comparison reporters survive decompilation and recompilation', () => {
+  const project = minimalProject();
+  project.objects = project.objects.slice(0, 1);
+  const types = ['calc_plus', 'calc_minus', 'calc_times', 'calc_divide', 'calc_mod', 'calc_share',
+    'boolean_equal', 'boolean_bigger', 'boolean_smaller', 'boolean_and', 'boolean_or'];
+  project.objects[0].script = JSON.stringify([[
+    { type: 'when_run_button_click', params: [null], statements: [] },
+    ...types.map(type => ({ type: 'dialog', params: [
+      { type, params: [{ type: 'text', params: ['3foo'] }, null, { type: 'text', params: ['-2'] }] },
+      'speak', null,
+    ], statements: [] })),
+  ]]);
+  const result = decompileProject(project, [], { inline: true });
+  const compiled = compileProject(result.source);
+  assert.deepEqual(compiled.errors, []);
+  const blocks = JSON.parse(compiled.project!.objects[0]!.script)[0].slice(1);
+  assert.deepEqual(blocks.map((block: any) => block.params[0].type), types);
+  assert.deepEqual(blocks.map((block: any) => block.params[0].params[0].params[0]), types.map(() => '3foo'));
+});
+
 test('very deep Entry reporter blocks still unfold into editable Entropy source', () => {
   const depth = 4_000;
   const open = Array.from({ length: depth }, (_, index) =>
@@ -45,6 +65,23 @@ test('paired not blocks keep Boolean conversion for non-Boolean values', () => {
   assert.equal(value.type, 'boolean_not');
   assert.equal(value.params[1].type, 'boolean_not');
   assert.equal(decompileProject(compiled.project!, [], { inline: true }).source, result.source);
+});
+
+test('paired not does not remove the boolean conversion of legacy and/or', () => {
+  const project = minimalProject();
+  project.objects = project.objects.slice(0, 1);
+  for (const type of ['boolean_and', 'boolean_or']) {
+    const value = { type, params: [{ type: 'number', params: ['2'] }, null, { type: 'number', params: ['3'] }] };
+    const negate = (inner: unknown) => ({ type: 'boolean_not', params: [null, inner, null] });
+    project.objects[0].script = JSON.stringify([[
+      { type: 'when_run_button_click', params: [null], statements: [] },
+      { type: 'dialog', params: [negate(negate(value)), 'speak', null], statements: [] },
+    ]]);
+    const result = decompileProject(project, [], { inline: true });
+    assert.match(result.source, /not \(not \(entry_value\("boolean_(and|or)", 2, 3\)\)\)/);
+    const compiled = compileProject(result.source);
+    assert.deepEqual(compiled.errors, []);
+  }
 });
 
 test('many colliding names advance their suffix instead of rescanning from two', () => {
@@ -2719,7 +2756,7 @@ test('함수 정의에 붙은 메모도 되돌아온다', () => {
   assert.match(result.source, /^# 쓰는 법: 인사\(\)\nfunction 인사\(\):$/m);
 });
 
-test('팔레트에서 내려간 boolean_and · boolean_or 는 and · or 로 되돌아온다', () => {
+test('팔레트에서 내려간 boolean_and · boolean_or 도 원래 블록을 유지한다', () => {
   const bool = (value: boolean) => ({ type: value ? 'True' : 'False', params: [], statements: [] });
   const project = unattachedProject();
   project.objects![0]!.script = JSON.stringify([[
@@ -2739,8 +2776,8 @@ test('팔레트에서 내려간 boolean_and · boolean_or 는 and · or 로 되�
   const result = decompileProject(project, []);
   const fragment = utf8(result.files
     .find((asset) => asset.path === 'objects/주인공.etp')!.data);
-  assert.match(fragment, /if \(true and false\):/);
-  assert.match(fragment, /if \(true or false\):/);
+  assert.match(fragment, /if entry_value\("boolean_and", true, false\):/);
+  assert.match(fragment, /if entry_value\("boolean_or", true, false\):/);
   // Placeholder strings are truthy and must not turn unsupported conditions into unconditional branches.
   assert.doesNotMatch(fragment, /\[decompile/);
   assert.deepEqual([...result.warnings], []);

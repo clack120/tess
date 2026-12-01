@@ -102,12 +102,11 @@ function* settle<T>(answer: Promise<T>, fallback?: T): Generator<number, T> {
 
 const STT_LANGUAGES: Record<SpeechLanguage, string> = { Kor: '한국어', Eng: '영어', Jpn: '일본어' };
 
+// Entry's recursive factorial reaches zero or one only for nonnegative integers.
+// Retaining the recursion also gives invalid inputs the same stack error instead of
+// returning a fabricated value or hanging forever on Infinity.
 function factorial(n: number): number {
-  let result = 1;
-  for (let i = 2; i <= n; i += 1) {
-    result *= i;
-  }
-  return result;
+  return n === 0 || n === 1 ? 1 : factorial(n - 1) * n;
 }
 
 // Round long decimals before displaying speech bubbles, matching Entry.
@@ -957,6 +956,28 @@ export function createOps(vm: Vm) {
     textBgColor(entity: Entity, colour: string): void {
       entity.bgColor = colour.startsWith('#') ? colour : `#${colour}`;
       entity.touch();
+    },
+
+    playLegacySound(entity: Entity, id: string, seconds?: number): void {
+      const sound = entity.target.sounds.find(sound => sound.id === id);
+      if (!sound) return;
+      const stop = vm.audio?.play(sound, '', 0, undefined, seconds !== undefined);
+      if (seconds !== undefined) vm.setTimeout(() => stop?.(), seconds * 1000);
+    },
+
+    *playLegacySoundWait(entity: Entity, id: string, readSeconds?: () => Generator<unknown, number, unknown>) {
+      const sound = entity.target.sounds.find(sound => sound.id === id);
+      // Entry's older wait blocks never advance when their sound was removed.
+      if (!sound) { while (true) yield 0; }
+      const stop = vm.audio?.play(sound, '', 0);
+      const seconds = readSeconds ? yield* readSeconds() : undefined;
+      const ms = seconds === undefined
+        ? Math.floor(sound.duration * 1000 / (vm.audio?.getSpeed() ?? 1))
+        : seconds * 1000;
+      let playing = true;
+      vm.setTimeout(() => { if (seconds !== undefined) stop?.(); playing = false; }, ms);
+      yield 0;
+      while (playing) yield 0;
     },
 
     playSound(entity: Entity, id: string, startSeconds = 0, durationSeconds?: number): void {

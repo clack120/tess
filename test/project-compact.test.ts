@@ -122,3 +122,17 @@ test('built projects drop block ids but keep nested comments and other ids', () 
   assert.deepEqual(out.variables, [{ id: 'v1' }]);
   assert.equal(JSON.parse(project.objects[0]!.script)[0][0].id, 'h1', 'the input project stays unchanged');
 });
+
+test('stripping ids from array-form scripts does not mutate the original project', () => {
+  const code = [[{ id: 'hat', type: 'when_run_button_click', statements: [[
+    { id: 'body', type: 'dialog', params: [{ id: 'value', type: 'text', params: ['hello'] }] },
+  ]] }]];
+  const project = { objects: [{ script: code }], functions: [{ content: code }] };
+  const original = structuredClone(project);
+  const result = stripBlockIds(project);
+  assert.deepEqual(project, original);
+  assert.deepEqual(result.objects[0]!.script, [[{ type: 'when_run_button_click', statements: [[
+    { type: 'dialog', params: [{ type: 'text', params: ['hello'] }] },
+  ]] }]]);
+  assert.deepEqual(result.functions[0]!.content, result.objects[0]!.script);
+});

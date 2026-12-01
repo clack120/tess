@@ -78,3 +78,27 @@ end`);
     }
   }
 });
+
+test('factorial follows Entry recursion for invalid inputs in both execution paths', async () => {
+  const { compileProject } = await import('@entropy/compiler');
+  for (const input of ['-1', '0.5', '"Infinity"']) {
+    const compiled = compileProject(`var out = 0
+function f():
+ stop
+ return factorial(${input})
+end
+object "o":
+ when start do
+  out = f()
+ end
+end`);
+    assert.deepEqual(compiled.errors, []);
+    for (const kernel of [false, true]) {
+      const vm = new Vm({ renderer: null, audio: null, kernel });
+      vm.load(structuredClone(compiled.project) as never); vm.start(); vm.tick();
+      assert.equal(vm.variables[0]!.value, 0, `${input}, kernel=${kernel}`);
+      assert.ok(vm.errors.length, `${input}, kernel=${kernel}`);
+      if (kernel) assert.ok(vm.kernel!.stats.fallbacks > 0);
+    }
+  }
+});

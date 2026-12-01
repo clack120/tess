@@ -149,7 +149,14 @@ export function kernelOps(cells: Float64Array, marks: KernelMarks): KernelOps {
     math_op: (value, op) => {
       switch (MATH_OPS[op]) {
         case 'square': return value * value;
-        case 'factorial': return factorial(value);
+        case 'factorial':
+          // Fall back to Entry's recursive implementation for invalid inputs and
+          // large values that may overflow its call stack.
+          if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value) || value > 1000) {
+            cells[BAIL_SLOT] = 1;
+            return NaN;
+          }
+          return factorial(value);
         case 'root': return Math.sqrt(value);
         case 'log': return Math.log(value) / Math.LN10;
         case 'ln': return Math.log(value);

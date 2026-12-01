@@ -24,6 +24,7 @@ interface TargetOptions {
 const BOOLEAN_TYPES = new Set([
   'True', 'False',
   'boolean_basic_operator', 'boolean_and_or', 'boolean_not',
+  'boolean_equal', 'boolean_bigger', 'boolean_smaller', 'boolean_and', 'boolean_or',
   'is_clicked', 'is_object_clicked', 'is_press_some_key', 'reach_something',
   'is_type', 'is_boost_mode', 'is_current_device_type', 'is_touch_supported',
   'is_included_in_list',
@@ -547,6 +548,22 @@ function compileEntryValue(node: CallNode, ctx: Context): EntryBlock | null {
   if (type?.type !== 'String') return invalid(node, 'entry_value() 의 첫 번째 인자는 엔트리 블록 이름이어야 합니다.');
   if (node.arguments.length > 3) return invalid(node, 'entry_value() 는 인자를 최대 3개 받습니다.');
   switch (type.value) {
+    case 'calc_plus':
+    case 'calc_minus':
+    case 'calc_times':
+    case 'calc_divide':
+    case 'calc_mod':
+    case 'calc_share':
+    case 'boolean_equal':
+    case 'boolean_bigger':
+    case 'boolean_smaller':
+    case 'boolean_and':
+    case 'boolean_or': {
+      if (!input || !field) return invalid(node, `${type.value} 의 양쪽 계산 값을 적으세요.`);
+      const left = compileValue(input, ctx);
+      const right = compileValue(field, ctx);
+      return left && right ? ctx.block(type.value, [left, null, right]) : null;
+    }
     case 'message_cast':
     case 'message_cast_wait': {
       if (!input) return ctx.block(type.value, [null, null]);

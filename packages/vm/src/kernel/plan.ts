@@ -364,13 +364,13 @@ export function planKernel(
       case 'calc_basic':
         return calcBasic(block);
       case 'calc_plus':
-        return binary('PLUS', p[0], p[2]);
+        return { code: `(${asNum(value(p[0], 'num'))} + ${asNum(value(p[2], 'num'))})`, kind: 'num' };
       case 'calc_minus':
-        return binary('MINUS', p[0], p[2]);
+        return { code: `(${asNum(value(p[0], 'num'))} - ${asNum(value(p[2], 'num'))})`, kind: 'num' };
       case 'calc_times':
-        return binary('MULTI', p[0], p[2]);
+        return { code: `(${asNum(value(p[0], 'num'))} * ${asNum(value(p[2], 'num'))})`, kind: 'num' };
       case 'calc_divide':
-        return binary('DIVIDE', p[0], p[2]);
+        return { code: `(${asNum(value(p[0], 'num'))} / ${asNum(value(p[2], 'num'))})`, kind: 'num' };
       case 'calc_operation': {
         const raw = text(p[3] ?? '');
         const name = raw === 'asin_radian' || raw === 'acos_radian' || raw === 'atan_radian'
@@ -402,22 +402,24 @@ export function planKernel(
         };
       case 'boolean_basic_operator':
         return compare(text(p[1] ?? 'EQUAL'), p[0], p[2]);
-      case 'boolean_equal':
-        return compare('EQUAL', p[0], p[2]);
+      case 'boolean_equal': {
+        if (readsJudgement(p[0]) || readsJudgement(p[2])) fail('judgement compared');
+        const left = value(p[0], 'raw'), right = value(p[2], 'raw');
+        return { code: `(String(${left.code}) === String(${right.code}))`, kind: 'bool' };
+      }
       case 'boolean_bigger':
-        return compare('GREATER', p[0], p[2]);
+        return { code: `(${asNum(value(p[0], 'num'))} > ${asNum(value(p[2], 'num'))})`, kind: 'bool' };
       case 'boolean_smaller':
-        return compare('LESS', p[0], p[2]);
+        return { code: `(${asNum(value(p[0], 'num'))} < ${asNum(value(p[2], 'num'))})`, kind: 'bool' };
       case 'boolean_and_or':
         return combine(text(p[1] ?? 'AND'), p[0], p[2]);
       case 'boolean_and':
-        return combine('AND', p[0], p[2]);
       case 'boolean_or':
-        return combine('OR', p[0], p[2]);
+        return fail('legacy boolean value');
       case 'boolean_not':
         return { code: JS.not(asBool(value(p[1], 'bool'))), kind: 'bool' };
       case 'get_boolean_value':
-        return { code: JS.pick(asBool(value(p[0], 'bool')), "'TRUE'", "'FALSE'"), kind: 'raw' };
+        return { code: JS.pick(asPlainBool(value(p[0], 'plainBool')), "'TRUE'", "'FALSE'"), kind: 'raw' };
       case 'get_variable': {
         const index = refer(p[0]);
         if (index === null || variables[index]!.isList) {

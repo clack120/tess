@@ -109,7 +109,7 @@ async function ready(ids: string[]) {
   const Engine = loadEngine(context);
   const engine = new Engine() as never as {
     preload(sounds: unknown[]): Promise<void>;
-    play(sound: unknown, entityId: string, startMs?: number, durationMs?: number): void;
+    play(sound: unknown, entityId: string, startMs?: number, durationMs?: number, tracked?: boolean): void;
     playBgm(sound: unknown): void;
     stopAll(): void;
     stopBgm(): void;
@@ -121,6 +121,24 @@ async function ready(ids: string[]) {
   await engine.preload(ids.map(sound));
   return { engine, sources, context, resumed };
 }
+
+test('legacy untracked playback keeps its volume and speed and ignores sound stop controls', async () => {
+  const { engine, sources, context } = await ready(['a', 'b']);
+  engine.setVolume(0.4);
+  engine.setSpeed(0.75);
+  engine.play(sound('a'), '', 0, undefined, false);
+  engine.play(sound('b'), 'actor');
+  const gain = sources[0]!.target as FakeGain;
+  assert.equal(gain.gain.value, 0.4);
+  assert.equal(gain.target, context.destination);
+  engine.setVolume(0.9);
+  engine.setSpeed(2);
+  engine.stopAll();
+  assert.equal(gain.gain.value, 0.4);
+  assert.equal(sources[0]!.playbackRate.value, 0.75);
+  assert.equal(sources[0]!.stopped, false);
+  assert.equal(sources[1]!.stopped, true);
+});
 
 test('모든 소리 멈추기는 배경음악을 건드리지 않는다', async () => {
   const { engine, sources } = await ready(['a', 'bgm']);

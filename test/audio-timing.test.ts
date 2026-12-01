@@ -74,6 +74,25 @@ test('non-waiting timed playback preserves a zero duration instead of playing th
   tick(); assert.equal(plays[0]!.args[3], 0);
 });
 
+test('legacy sound blocks use exact IDs, global tracking and their original wait behavior', () => {
+  const untracked = setup('sound_something', ['tone']);
+  untracked.tick();
+  assert.deepEqual(untracked.plays[0]!.args.slice(1), ['', 0, undefined, false]);
+  const missing = setup('sound_something_wait', ['tone name']);
+  missing.tick(); missing.tick(5000);
+  assert.equal(missing.plays.length, 0);
+  assert.equal(missing.result(), '');
+  const timed = setup('sound_something_second', ['tone', 1]);
+  timed.tick();
+  assert.deepEqual(timed.plays[0]!.args.slice(1), ['', 0, undefined, true]);
+  timed.tick(1000);
+  assert.equal(timed.plays[0]!.stopped, true);
+  const waiting = setup('sound_something_second_wait', ['tone', 1]);
+  waiting.tick(); waiting.tick(1000);
+  assert.equal(waiting.plays[0]!.stopped, true);
+  waiting.tick(); assert.equal(waiting.result(), 'done');
+});
+
 test('wait blocks yield once even when the requested sound is missing', () => {
   for (const type of ['sound_something_wait_with_block', 'sound_something_second_wait_with_block', 'sound_from_to_and_wait']) {
     const { tick, plays, result } = setup(type, ['missing', 1, 2]);
