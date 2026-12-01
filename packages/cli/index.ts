@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { parseEntryBlockData } from '@entropy/core';
+import { compactLargeProject, parseEntryBlockData } from '@entropy/core';
 import type {
   AssetFile,
   CompileCache,
@@ -362,6 +362,9 @@ async function runBuild(file: string, options: CliOptions): Promise<number> {
   fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
 
   const asJson = outPath.endsWith(".json");
+  // Default block fields (x/y 0, movable null, empty statements, ...) are most of the JSON;
+  // Entry fills them from the block schema, so the saved project leaves them out.
+  const saved = compactLargeProject(result.project, 0).project;
   const spin = out.working(
     asJson ? "작품 내보내는 중" : "작품 묶는 중",
   );
@@ -369,8 +372,8 @@ async function runBuild(file: string, options: CliOptions): Promise<number> {
     fs.writeFileSync(
       outPath,
       asJson
-        ? JSON.stringify(result.project, null, 2)
-        : await makeEntryBundle(result.project!, result.assets),
+        ? JSON.stringify(saved, null, 2)
+        : await makeEntryBundle(saved!, result.assets),
     );
   } catch (error) {
     spin.fail(`내보내지 못했습니다: ${(error as Error).message}`);
