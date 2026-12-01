@@ -113,3 +113,26 @@ export function compactLargeProject<T>(project: T, limit = PROJECT_JSON_LIMIT, c
   });
   return finish(copy as T, beforeBytes + difference);
 }
+
+// Entry gives a block without an id a fresh one on load (Block.load), and comments are nested in
+// their block instead of linked by id, so a freshly built project needs no block ids. They are about
+// a sixth of a compact project. Not for live editor projects, whose tooling may refer to the ids.
+export function stripBlockIds<T>(project: T): T {
+  if (!record(project)) return project;
+  const strip = (value: unknown): void => {
+    if (Array.isArray(value)) { for (const child of value) strip(child); return; }
+    if (!record(value) || typeof value.type !== 'string') return;
+    if (typeof value.id === 'string') delete value.id;
+    for (const field of ['params', 'statements']) if (Array.isArray(value[field])) strip(value[field]);
+  };
+  const code = (source: unknown): unknown => {
+    let threads: unknown;
+    try { threads = typeof source === 'string' ? JSON.parse(source) : source; } catch { return source; }
+    if (!Array.isArray(threads)) return source;
+    strip(threads);
+    return typeof source === 'string' ? JSON.stringify(threads) : threads;
+  };
+  const list = (items: unknown, field: string) => Array.isArray(items)
+    ? items.map(item => record(item) && field in item ? { ...item, [field]: code(item[field]) } : item) : items;
+  return { ...project, objects: list(project.objects, 'script'), functions: list(project.functions, 'content') } as T;
+}

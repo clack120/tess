@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { compactLargeProject, parseEntryBlockData } from '@entropy/core';
+import { compactLargeProject, parseEntryBlockData, stripBlockIds } from '@entropy/core';
 import type {
   AssetFile,
   CompileCache,
@@ -41,6 +41,7 @@ interface CliOptions {
   port?: number;
   noOpen?: boolean;
   noReload?: boolean;
+  stripIds?: boolean;
   boost?: boolean;
   entry?: boolean;
   quality?: number;
@@ -89,6 +90,8 @@ const USAGE = `사용법
                       사용 중인 경우 빈 포트 자동 할당)
   --no-open          run 명령 시 브라우저를 자동으로 열지 않도록 설정합니다.
   --no-reload        run 명령 시 소스가 변경되어도 자동 새로고침을 하지 않습니다.
+  --strip-ids        build 명령 시 블록 id를 빼서 작품 크기를 줄입니다. 실행에는 문제없지만
+                     엔트리 에디터가 새로 붙이는 id가 큰 작품에서 겹칠 수 있습니다.
   --entry            run 명령을 EntryJS로 돌립니다. 기본값은 Entropy입니다.
   --quality <배수>   run 명령 시 화질 배수 1 · 2 · 4 (Entropy 전용, 기본 1)
   --stage <가로x세로> run 명령 시 무대 크기 (Entropy 전용, 기본 480x270)
@@ -119,6 +122,7 @@ function parseArgs(argv: string[]) {
     else if (arg === "--port") options.port = Number(argv[++i]);
     else if (arg === "--no-open") options.noOpen = true;
     else if (arg === "--no-reload") options.noReload = true;
+    else if (arg === "--strip-ids") options.stripIds = true;
     else if (arg === "--boost") options.boost = true;
     else if (arg === "--entry") options.entry = true;
     else if (arg === "--quality") options.quality = Number(argv[++i]);
@@ -364,7 +368,10 @@ async function runBuild(file: string, options: CliOptions): Promise<number> {
   const asJson = outPath.endsWith(".json");
   // Default block fields (x/y 0, movable null, empty statements, ...) are most of the JSON;
   // Entry fills them from the block schema, so the saved project leaves them out.
-  const saved = compactLargeProject(result.project, 0).project;
+  const compact = compactLargeProject(result.project, 0).project;
+  // Entry also gives blocks fresh ids, but its 4-character ids collide in large projects (about 40
+  // duplicates in 12,000 blocks), which the editor's undo and drag look up by id; so this is opt-in.
+  const saved = options.stripIds ? stripBlockIds(compact) : compact;
   const spin = out.working(
     asJson ? "작품 내보내는 중" : "작품 묶는 중",
   );

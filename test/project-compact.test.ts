@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compactLargeProject, PROJECT_JSON_LIMIT, type CompactionCache } from '../packages/extension/src/page/project-compact.ts';
+import { stripBlockIds } from '../packages/core/src/project-compact.ts';
 import { stub } from './stub.ts';
 
 const defaults = { movable: null, deletable: 1, emphasized: false, readOnly: null,
@@ -103,4 +104,21 @@ test('incremental byte counts match JSON for escaped code, Unicode, PNG-only rec
     assert.equal(result.afterBytes, new TextEncoder().encode(JSON.stringify(result.project)).byteLength);
     assert.equal(work.objects[0]!.sprite.pictures[0]!.imageType, 'png');
   }
+});
+
+test('built projects drop block ids but keep nested comments and other ids', () => {
+  const block = { id: 'b1', type: 'set_variable', params: ['v1', { id: 'n1', type: 'number', params: [3] }, null],
+    comment: { type: 'comment', value: 'note' } };
+  const project = { objects: [{ id: 'obj', script: JSON.stringify([[{ id: 'h1', type: 'when_run_button_click', x: 5, y: 6 }, block]]) }],
+    functions: [{ id: 'f1', content: JSON.stringify([[{ id: 'fc', type: 'function_create', params: [], statements: [[{ ...block, id: 'b2' }]] }]]) }],
+    variables: [{ id: 'v1' }] };
+  const out = stripBlockIds(project);
+  const script = JSON.parse(out.objects[0]!.script);
+  assert.deepEqual(script[0][0], { type: 'when_run_button_click', x: 5, y: 6 });
+  assert.deepEqual(script[0][1], { type: 'set_variable', params: ['v1', { type: 'number', params: [3] }, null], comment: { type: 'comment', value: 'note' } });
+  assert.equal(JSON.parse(out.functions[0]!.content)[0][0].statements[0][0].id, undefined);
+  assert.equal(out.objects[0]!.id, 'obj');
+  assert.equal(out.functions[0]!.id, 'f1');
+  assert.deepEqual(out.variables, [{ id: 'v1' }]);
+  assert.equal(JSON.parse(project.objects[0]!.script)[0][0].id, 'h1', 'the input project stays unchanged');
 });
