@@ -679,6 +679,10 @@ function compileVisibility(node: ShowHideNode, ctx: Context): EntryBlock[] {
   if (name === "answer") {
     return [ctx.block("set_visible_answer", [showing ? "SHOW" : "HIDE", null])];
   }
+  if (name === "voice_text" && !ctx.lookupVariable("voice_text")) {
+    ctx.aiUtilizeBlocks.add("audio");
+    return [ctx.block("set_visible_speech_to_text", [showing ? "SHOW" : "HIDE", null])];
+  }
 
   const found = ctx.lookupVariable(name);
   if (found?.kind === "ambiguousLocal") {

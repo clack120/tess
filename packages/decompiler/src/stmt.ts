@@ -415,6 +415,8 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       return [`${at(1) === "SHOW" ? "show" : "hide"} timer`];
     case "set_visible_answer":
       return [`${at(0) === "SHOW" ? "show" : "hide"} answer`];
+    case "set_visible_speech_to_text":
+      return [`${at(0) === "SHOW" ? "show" : "hide"} voice_text`];
     case "change_to_next_shape":
       return [at(0) === "prev" ? "prev costume" : "next costume"];
     case "change_to_some_shape":

@@ -486,6 +486,8 @@ show timer
 hide timer
 show answer
 hide answer
+show voice_text
+hide voice_text
 `);
 
 okRaw('14.1 함수 정의와 호출', `
