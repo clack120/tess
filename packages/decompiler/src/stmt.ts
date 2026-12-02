@@ -292,6 +292,11 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     case "wait_second":
       return [`wait ${e(0)}`];
     case "wait_until_true": {
+      // Entry raises the message on the spot and reads the scope as true.
+      const message = at(0)?.params?.[0];
+      if (at(0)?.type === "message_cast_wait" && typeof message === 'string' && message !== 'null' && ctx.messagesById.has(message)) {
+        return [`send ${entropyString(ctx.messageName(message))} now`];
+      }
       const trick = slotTrick(at(0));
       if (!trick) return [`wait ${isJudgement(at(0)) ? "" : "until "}${conditionOf(at(0), ctx)}`];
       // Outside a loop, this wait keeps returning its own scope and never finishes.

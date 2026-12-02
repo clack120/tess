@@ -355,6 +355,8 @@ export interface SendNode extends Base {
   type: 'Send';
   signal: Expr;
   wait: boolean;
+  /** `send E now`: raised on the spot, without waiting. */
+  now?: boolean;
 }
 
 export interface CloneNode extends Base {

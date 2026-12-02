@@ -800,6 +800,11 @@ export class EntropyParser extends CstParser {
         { ALT: () => $.CONSUME(kw.call, { LABEL: 'kind' }) },
       ]);
       $.SUBRULE($.expr, { LABEL: 'signal' });
+      // `now` is a plain name everywhere else.
+      $.OPTION({
+        GATE: () => $.sameLine() && $.LA(1).tokenTypeIdx === Identifier.tokenTypeIdx && $.LA(1).image === 'now',
+        DEF: () => $.CONSUME(Identifier, { LABEL: 'now' }),
+      });
     });
 
     // Keep clone arguments on the same line so bare clone cannot consume the next statement.

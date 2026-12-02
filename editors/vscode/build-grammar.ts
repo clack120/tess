@@ -20,11 +20,20 @@ const grammar = {
   $schema: 'https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json',
   name: 'Entropy',
   scopeName: 'source.etp',
-  patterns: [{ include: '#comment' }, { include: '#string' }, { include: '#color' },
+  patterns: [{ include: '#send-now' }, { include: '#comment' }, { include: '#string' }, { include: '#color' },
     { include: '#number' }, { include: '#declaration' }, { include: '#function-call' },
     { include: '#keyword' }, { include: '#operator' }, { include: '#punctuation' },
     { include: '#identifier' }],
   repository: {
+    // `now` is a keyword only after a same-line send command.
+    'send-now': {
+      match: `(${word(['send'])})[ \\t]+("(?:[^"\\\\]|\\\\.)*")[ \\t]+(${word(['now'])})`,
+      captures: {
+        1: { name: 'keyword.other.command.etp' },
+        2: { name: 'string.quoted.double.etp' },
+        3: { name: 'keyword.other.command.etp' },
+      },
+    },
     // A hex color starts with # but is not a comment.
     comment: {
       name: 'comment.line.number-sign.etp',
