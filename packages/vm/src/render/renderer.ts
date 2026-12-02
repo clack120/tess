@@ -1768,9 +1768,23 @@ export class PixiRenderer implements Renderer {
   }
 
   // Measure text immediately so a following size block sees the change in the same frame.
-  measureTextBox(entity: Entity): { width: number; height: number } | null {
+  measureTextBox(entity: Entity, withHeight = true): { width: number; height: number } | null {
     if (entity.type !== 'textBox') {
       return null;
+    }
+    // Entry's canvas path needs only the whole-string width for text updates.
+    // Prepare Pixi's font metrics first: this preserves font loading and text
+    // layout timing even when the more expensive line measurement is skipped.
+    if (!withHeight && this.options.boost === false && !entity.lineBreak) {
+      const style = this.styleFor(entity, this.measureStyle);
+      const font = CanvasTextMetrics.measureFont(fontStringFromTextStyle(style));
+      if (font.fontSize === 0) {
+        font.fontSize = style.fontSize;
+        font.ascent = style.fontSize;
+        font.descent = 0;
+      }
+      const width = this.measureWhole(entity);
+      if (width !== null) return { width, height: entity.height };
     }
     const metrics = CanvasTextMetrics.measureText(
       entity.text,

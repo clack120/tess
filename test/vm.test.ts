@@ -2666,7 +2666,7 @@ test('글상자의 폭도 부스트 모드를 따라간다', () => {
     'utf-8',
   );
   const measure = source.slice(
-    source.indexOf('measureTextBox(entity: Entity)'),
+    source.indexOf('measureTextBox(entity: Entity'),
     source.indexOf('private measureWhole'),
   );
   assert.match(measure, /this\.options\.boost === false/, '폭도 부스트를 봅니다');

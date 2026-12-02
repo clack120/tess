@@ -390,7 +390,7 @@ export class Entity {
     if (this.type !== 'textBox' || this.lineBreak) {
       return;
     }
-    const size = this.target.project.measureTextBox?.(this);
+    const size = this.target.project.measureTextBox?.(this, withHeight);
     if (size) {
       this.width = size.width;
       if (withHeight) {
@@ -967,5 +967,5 @@ export interface Project {
   stopped: boolean;
   stopThreadsOf(entity: Entity): void;
   /** Measured size of a text box's current text, when a measurer is attached. */
-  measureTextBox?(entity: Entity): { width: number; height: number } | null;
+  measureTextBox?(entity: Entity, withHeight?: boolean): { width: number; height: number } | null;
 }

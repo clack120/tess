@@ -103,7 +103,7 @@ export interface ExpansionReader {
 }
 
 export interface TextMeasurer {
-  measureTextBox(entity: Entity): { width: number; height: number } | null;
+  measureTextBox(entity: Entity, withHeight?: boolean): { width: number; height: number } | null;
 }
 
 export interface Renderer extends RendererLike, Partial<TextMeasurer> {
@@ -465,8 +465,8 @@ export class Vm implements Project {
     return this.state === 'stop';
   }
 
-  measureTextBox(entity: Entity): { width: number; height: number } | null {
-    return this.renderer?.measureTextBox?.(entity) ?? null;
+  measureTextBox(entity: Entity, withHeight = true): { width: number; height: number } | null {
+    return this.renderer?.measureTextBox?.(entity, withHeight) ?? null;
   }
 
   load(project: EntryProjectLike): void {

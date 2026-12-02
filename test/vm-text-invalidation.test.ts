@@ -47,3 +47,21 @@ test('repeated text effects still remeasure and invalidate changed metrics', () 
   vm.ops.textEffect(entity, 'fontBold', 'off');
   assert.equal(entity.dirty, true);
 });
+
+test('text updates request width only while font changes request both dimensions', () => {
+  const { vm, entity } = setup();
+  const requests: boolean[] = [];
+  vm.renderer = { addEntity() {}, removeEntity() {}, flush() {},
+    measureTextBox(_entity: unknown, withHeight = true) {
+      requests.push(withHeight);
+      return { width: 120, height: 80 };
+    } } as never;
+  delete (vm as unknown as { measureTextBox?: unknown }).measureTextBox;
+  entity.height = 50;
+  entity.setText('updated');
+  assert.deepEqual(requests, [false]);
+  assert.deepEqual([entity.width, entity.height], [120, 50]);
+  entity.measure();
+  assert.deepEqual(requests, [false, true]);
+  assert.deepEqual([entity.width, entity.height], [120, 80]);
+});
