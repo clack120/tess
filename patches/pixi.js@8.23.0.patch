@@ -181,3 +181,39 @@ diff --git a/dist/pixi.mjs b/dist/pixi.mjs
 -    defaultShader = new DefaultShader(maxTextures);
 +    let defaultShader = defaultShaders.get(maxTextures);
 +    if (!defaultShader) defaultShaders.set(maxTextures, defaultShader = new DefaultShader(maxTextures));
+diff --git a/dist/pixi.mjs b/dist/pixi.mjs
+--- a/dist/pixi.mjs
++++ b/dist/pixi.mjs
+@@ -12887,7 +12887,7 @@
+    * ```
+    */
+   toPosix(path2) {
+-    return replaceAll(path2, "\\", "/");
++    return path2.replace(/\\/g, "/");
+   },
+   /**
+    * Checks if the path is a URL e.g. http://, https://
+diff --git a/lib/utils/path.js b/lib/utils/path.js
+--- a/lib/utils/path.js
++++ b/lib/utils/path.js
+@@ -96,7 +96,7 @@
+    * ```
+    */
+   toPosix(path2) {
+-    return replaceAll(path2, "\\", "/");
++    return path2.replace(/\\/g, "/");
+   },
+   /**
+    * Checks if the path is a URL e.g. http://, https://
+diff --git a/lib/utils/path.mjs b/lib/utils/path.mjs
+--- a/lib/utils/path.mjs
++++ b/lib/utils/path.mjs
+@@ -94,7 +94,7 @@
+    * ```
+    */
+   toPosix(path2) {
+-    return replaceAll(path2, "\\", "/");
++    return path2.replace(/\\/g, "/");
+   },
+   /**
+    * Checks if the path is a URL e.g. http://, https://

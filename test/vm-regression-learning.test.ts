@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import * as tensorflow from '../packages/vm/node_modules/@tensorflow/tfjs/dist/index.js';
 import { RegressionLearning, regressionFloor } from '../packages/vm/src/web/regression-learning.ts';
 import { Vm } from '@entropy/vm';
+import { compileProject } from '@entropy/compiler';
+import { decompileProject } from '@entropy/decompiler';
 
 // tfjs's declaration re-exports cannot be resolved under this repository's
 // browser module resolution, although the bundled JS exposes these functions.
@@ -52,23 +54,100 @@ test('regression training reads the live table, replaces the model, and exposes 
   const initial = tf.sequential();
   initial.add(tf.layers.dense({ units: 1, inputShape: [1] }));
   initial.setWeights([tf.tensor2d([[0]]), tf.tensor1d([0])]);
+  let seenRate: unknown, seenFit: any;
+  const instrumented = {
+    ...tensorflow,
+    train: { ...tensorflow.train, adam(rate: number) { seenRate = rate; return tensorflow.train.adam(rate); } },
+    sequential() {
+      const model = tensorflow.sequential();
+      const fit = model.fit.bind(model);
+      model.fit = ((x: any, y: any, options: any) => { seenFit = options; return fit(x, y, options); }) as typeof model.fit;
+      return model;
+    },
+    loadLayersModel: async () => initial,
+  };
   const host = new RegressionLearning({ type: 'regression', url: 'learning/models/u/m/1',
     result: { rsquared: 0.2, normResult: { inputMin: [0], inputMax: [1], outputMin: [0], outputMax: [1] } },
     tableData: { id: 't', fieldsInfo: [{}, {}], select: [[0], [1]] },
     trainParam: { learningRate: 0.1, epochs: 5, batchSize: 2, shuffle: false, validationRate: 0 },
-  }, async () => ({ ...tensorflow, loadLayersModel: async () => initial }) as never);
+  }, async () => instrumented as never);
+  host.setOption('learningRate', 0.025);
+  host.setOption('epochs', 2);
+  host.setOption('validationRate', 0.25);
   const table = new Table('t', 'table', ['x', 'y'], [[0, 0], [1, 2], [2, 4], [3, 6]]);
   table.rows[3]![1] = 10;
   assert.equal(host.isTrained(), true);
   const job = host.train([table]);
   assert.equal(host.isTrained(), false);
   await job;
+  assert.equal(seenRate, 0.025);
+  assert.equal(seenFit.epochs, 2);
+  assert.equal(seenFit.validationSplit, 0.25);
   assert.equal(host.isTrained(), true);
   assert.equal(typeof host.accuracy, 'number');
   assert.deepEqual((host as any).norm.outputMax, [10], 'training uses the updated live rows');
   assert.ok(Number.isFinite(await host.predict([1])));
+  host.reset();
+  assert.equal(host.accuracy, 0.2, 'stopping restores the saved regression result');
+  assert.deepEqual((host as any).norm.outputMax, [1], 'stopping restores saved normalization');
   await host.train([table]);
   assert.equal(host.isTrained(), true, 'the same model can be trained again');
+  assert.equal(seenRate, 0.1, 'stopping restores the saved learning rate');
+  assert.equal(seenFit.epochs, 5, 'stopping restores the saved epochs');
+  assert.equal(seenFit.validationSplit, 0, 'stopping restores the saved validation rate');
+  host.dispose();
+});
+
+test('regression option blocks pass numeric inputs to the active learning host', async () => {
+  const options = new Map<string, unknown>();
+  let trained: unknown;
+  const host = { accuracy: 0, async predict() { return 0; },
+    setOption(name: unknown, value: unknown) { options.set(String(name), value); },
+    async train() { trained = [...options]; } };
+  const b = (type: string, params: unknown[] = []) => ({ type, params, statements: [] });
+  const vm = new Vm({ regressionLearning: host });
+  vm.load({ learning: { type: 'regression', isActive: true }, scenes: [{ id: 's', name: 's' }],
+    variables: [], messages: [], functions: [], objects: [{ id: 'o', name: 'o', scene: 's', entity: {},
+      script: [[b('when_run_button_click'), b('set_regression_option', ['learningRate', '0.025']),
+        b('set_regression_option', ['epochs', '2']), b('retrain_model')]] }] } as never);
+  vm.start(); vm.tick();
+  assert.deepEqual(trained, [['learningRate', 0.025], ['epochs', 2]]);
+  assert.equal(vm.unknownBlocks.size, 0);
+  assert.deepEqual(vm.errors, []);
+  const source = 'object "cat":\n when start:\n  ai_regression_set_option("epochs", 2)\n  ai_retrain()\n end\nend\n';
+  const compiled = compileProject(source);
+  assert.deepEqual(compiled.errors, []);
+  const decoded = decompileProject(compiled.project as never, [], { inline: true });
+  assert.match(decoded.source, /ai_regression_set_option\("epochs", 2\)/);
+  assert.deepEqual(compileProject(decoded.source).errors, []);
+});
+
+test('regression training keeps options from its start while TensorFlow loads', async () => {
+  const { Table } = await import('../packages/vm/src/runtime/table.ts');
+  const initial = tensorflow.sequential();
+  initial.add(tensorflow.layers.dense({ units: 1, inputShape: [1] }));
+  let resolveTf!: (value: any) => void;
+  const deferred = new Promise<any>(resolve => { resolveTf = resolve; });
+  const epochs: number[] = [];
+  const instrumented = { ...tensorflow, loadLayersModel: async () => initial,
+    sequential() {
+      const model = tensorflow.sequential();
+      const fit = model.fit.bind(model);
+      model.fit = ((x: any, y: any, options: any) => { epochs.push(options.epochs); return fit(x, y, options); }) as typeof model.fit;
+      return model;
+    },
+  };
+  const host = new RegressionLearning({ type: 'regression', url: 'learning/models/u/m/1',
+    tableData: { id: 't', fieldsInfo: [{}, {}], select: [[0], [1]] },
+    trainParam: { learningRate: 0.1, epochs: 1, batchSize: 2, shuffle: false, validationRate: 0 },
+  }, () => deferred);
+  const table = new Table('t', 'table', ['x', 'y'], [[0, 0], [1, 2], [2, 4]]);
+  const first = host.train([table]);
+  host.setOption('epochs', 2);
+  resolveTf(instrumented);
+  await first;
+  await host.train([table]);
+  assert.deepEqual(epochs, [1, 2]);
   host.dispose();
 });
 

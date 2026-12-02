@@ -690,6 +690,8 @@ export class Codegen {
         return line(`O.svmOption(${literal(p[0] ?? null)}, parseFloat(${this.num(p[1])}));`);
       case 'set_logistic_regression_option':
         return line(`O.logisticOption(${literal(p[0] ?? null)}, parseFloat(${this.num(p[1])}));`);
+      case 'set_regression_option':
+        return line(`O.regressionOption(${literal(p[0] ?? null)}, parseFloat(${this.num(p[1])}));`);
       case 'set_logistic_regression_optimizer':
         return line(`O.logisticOption('optimizer', ${literal(p[0] ?? null)});`);
       case 'set_kernel_linear':

@@ -1120,6 +1120,7 @@ export function createOps(vm: Vm) {
       yield* settle(Promise.resolve());
     },
 
+    regressionOption(name: unknown, value: number) { vm.regressionLearning?.setOption?.(name, value); },
     *regressionTrain() {
       // Entry starts regression training without awaiting the model's async work.
       void vm.regressionLearning?.train?.(vm.tables).catch(error => console.warn('[entropy] AI 회귀 재학습 실패:', error));
@@ -1953,6 +1954,9 @@ export function createOps(vm: Vm) {
       if (!entity.visible) {
         return false;
       }
+      // Entry cannot obtain bounds for an empty source text, including for
+      // wall and mouse queries. Do not alter the separate bounce path.
+      if (entity.type === 'textBox' && entity.text === '') return false;
       if (/wall/.test(targetId)) {
         return vm.collision.touchingWall(entity, targetId, TOUCH_THRESHOLD);
       }

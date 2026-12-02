@@ -649,6 +649,8 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       ? [`ai_decision_tree_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
     case "set_svm_option": return typeof at(0) === 'string'
       ? [`ai_svm_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
+    case "set_regression_option": return typeof at(0) === 'string'
+      ? [`ai_regression_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
     case "set_logistic_regression_option": return typeof at(0) === 'string'
       ? [`ai_logistic_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
     case "set_logistic_regression_optimizer": return typeof at(0) === 'string'

@@ -178,6 +178,9 @@ export class CollisionSystem {
   }
 
   private computeEntity(a: Entity, b: Entity, threshold: number, sourceBounds?: Rect): boolean {
+    // Entry's empty text has no transformed bounds even when line wrapping
+    // retains its width or a background color is set.
+    if ((a.type === 'textBox' && a.text === '') || (b.type === 'textBox' && b.text === '')) return false;
     const aBounds = sourceBounds ?? entityBounds(a, boundsA);
     entityBounds(b, boundsB);
     if (a.type === 'textBox' || b.type === 'textBox') {

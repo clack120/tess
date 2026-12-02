@@ -48,17 +48,23 @@ export class RegressionLearning {
   private tfReady: Promise<Tf>;
   private table: { id?: unknown; fieldsInfo?: unknown; select?: unknown };
   private trainParam: Record<string, unknown>;
+  private readonly initialTrainParam: Record<string, unknown>;
   private trained = true;
   private tf: Tf | null = null;
   private norm: Norm;
   private disposed = false;
+  private readonly initialNorm: Norm;
+  private readonly initialAccuracy: unknown;
   accuracy: unknown;
   constructor(learning: Record<string, unknown>, load: () => Promise<Tf> = () => loadTensorFlow() as unknown as Promise<Tf>) {
     const result = learning.result as { normResult?: Norm; rsquared?: unknown } | undefined;
     this.norm = result?.normResult as Norm;
     this.accuracy = result?.rsquared;
+    this.initialNorm = this.norm;
+    this.initialAccuracy = this.accuracy;
     this.table = (learning.tableData ?? learning.table ?? {}) as typeof this.table;
-    this.trainParam = (learning.trainParam ?? {}) as Record<string, unknown>;
+    this.initialTrainParam = { ...((learning.trainParam ?? {}) as Record<string, unknown>) };
+    this.trainParam = this.initialTrainParam;
     const tfReady = load();
     this.tfReady = tfReady;
     this.ready = (async () => {
@@ -71,7 +77,13 @@ export class RegressionLearning {
     void this.ready.catch(() => {});
   }
   isTrained(): boolean { return this.trained; }
-  reset(): void { this.trained = true; }
+  reset(): void {
+    this.trained = true;
+    this.trainParam = this.initialTrainParam;
+    this.norm = this.initialNorm;
+    this.accuracy = this.initialAccuracy;
+  }
+  setOption(name: unknown, value: unknown): void { this.trainParam = { ...this.trainParam, [String(name)]: value }; }
 
   // Entry's block starts this async job but immediately resumes its script.
   async train(tables: Table[]): Promise<void> {
@@ -83,6 +95,9 @@ export class RegressionLearning {
         throw new Error('회귀 AI 학습 표의 열 정보가 일치하지 않습니다.');
       }
       this.trained = false;
+      // Entry passes the current option object to training before yielding.
+      // Later option blocks replace it and affect the next training run.
+      const trainParam = this.trainParam;
       const select = (this.table.select ?? [[0], [1]]) as number[][];
       const [attr, output] = select;
       const rows = table.rows.filter(row => !select.flat().some(index => {
@@ -101,9 +116,9 @@ export class RegressionLearning {
       tensors = Object.values(normalized);
       model = tf.sequential();
       model.add(tf.layers.dense({ inputShape: [inputs.length], units: 1, name: 'reg_dense_ws' }));
-      model.compile({ optimizer: tf.train.adam(this.trainParam.learningRate), loss: tf.losses.meanSquaredError, metrics: ['mse', 'acc', 'ce'] });
-      await model.fit(normalized.x, normalized.y, { batchSize: this.trainParam.batchSize, epochs: this.trainParam.epochs,
-        shuffle: this.trainParam.shuffle, validationSplit: this.trainParam.validationRate });
+      model.compile({ optimizer: tf.train.adam(trainParam.learningRate), loss: tf.losses.meanSquaredError, metrics: ['mse', 'acc', 'ce'] });
+      await model.fit(normalized.x, normalized.y, { batchSize: trainParam.batchSize, epochs: trainParam.epochs,
+        shuffle: trainParam.shuffle, validationSplit: trainParam.validationRate });
       if (this.disposed) return;
       const activeModel = model;
       const [prediction, norm] = tf.tidy(() => {

@@ -233,6 +233,7 @@ export interface RegressionLearningHost {
   readonly accuracy: unknown;
   isTrained?(): boolean;
   train?(tables: Table[]): Promise<void>;
+  setOption?(name: unknown, value: unknown): void;
   reset?(): void;
   predict(values: number[]): Promise<number>;
 }

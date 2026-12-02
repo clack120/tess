@@ -1374,6 +1374,12 @@ function compileCallStatement(node: ExpressionStatementNode, ctx: Context): Entr
     const value = compileValue(call.arguments[1], ctx);
     return value ? [ctx.block('set_decisiontree_option', [field.value, value, null])] : [];
   }
+  if (call.callee === 'ai_regression_set_option') {
+    const field = call.arguments[0];
+    if (call.arguments.length !== 2 || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_regression_set_option()에는 옵션 문자열과 값이 필요합니다.')]);
+    const value = compileValue(call.arguments[1], ctx);
+    return value ? [ctx.block('set_regression_option', [field.value, value, null])] : [];
+  }
   if (call.callee === 'ai_logistic_set_option') {
     const field = call.arguments[0];
     if (call.arguments.length !== 2 || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_logistic_set_option()에는 옵션 문자열과 값이 필요합니다.')]);

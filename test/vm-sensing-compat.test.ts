@@ -27,6 +27,41 @@ end`);
   }
 });
 
+test('text emptied at runtime does not touch another text in either direction', () => {
+  const work = compileProject(`text "a":
+ text_content = "hello"
+end
+text "b":
+ text_content = "world"
+end`);
+  assert.deepEqual(work.errors, []);
+  const renderer = { addEntity() {}, measureTextBox: (entity: { text: string; height: number }) => ({ width: entity.text.length * 10, height: entity.height }) };
+  const vm = new Vm({ renderer: renderer as never, audio: null });
+  vm.load(work.project as never);
+  const [a, b] = vm.targets.map(target => target.entity);
+  a!.setText('');
+  assert.equal(a!.width, 0);
+  assert.equal(vm.ops.touching(a!, b!.target.id), false);
+  assert.equal(vm.ops.touching(b!, a!.target.id), false);
+  a!.setText('hello');
+  assert.equal(vm.ops.touching(a!, b!.target.id), true);
+  assert.equal(vm.ops.touching(b!, a!.target.id), true);
+  // A wrapping text can keep nonzero dimensions and a colored background after
+  // its content is cleared; Entry still has no bounds for the empty text.
+  a!.lineBreak = true;
+  a!.width = 60;
+  a!.bgColor = '#ff0000';
+  a!.setText('');
+  assert.equal(a!.width, 60);
+  assert.equal(vm.ops.touching(a!, b!.target.id), false);
+  assert.equal(vm.ops.touching(b!, a!.target.id), false);
+  assert.equal(vm.ops.touching(a!, a!.target.id), false);
+  assert.equal(vm.ops.touching(a!, 'mouse'), false);
+  assert.equal(vm.ops.touching(a!, 'not-there'), false);
+  a!.setX(240);
+  assert.equal(vm.ops.touching(a!, 'wall_right'), false);
+});
+
 test('sprite collision includes self but excludes a hidden sprite target', () => {
   const result = compileProject(`object "a":
  costume a "a.png" size 20 20
