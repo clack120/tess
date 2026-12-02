@@ -1180,7 +1180,7 @@ export class Codegen {
       case 'distance_something':
         return { code: `O.distanceTo(e, ${this.field(p[1])})`, kind: 'num' };
       case 'get_project_timer_value':
-        return { code: 'O.timerValue()', kind: 'num' };
+        return { code: 'O.timerValue()', kind: 'any' };
       case 'get_date':
         return { code: `O.dateValue(${literal(p[1] ?? null)})`, kind: 'num' };
       case 'get_user_name':

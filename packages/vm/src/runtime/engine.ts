@@ -24,6 +24,7 @@ import {
   parseFont,
   setStageSize,
   type VariableKind,
+  type VariableValue,
   type VoiceProps,
   type CompiledFunction,
   type CompiledScript,
@@ -393,6 +394,8 @@ export class Vm implements Project {
   private timerPaused = false;
   private timerStart = 0;
   private timerBase = 0;
+  // Entry keeps a saved timer monitor value until the first timer update.
+  private timerIdleValue: VariableValue = 0;
   timerVisible = false;
 
   // Deliver ordinary messages after the current frame.
@@ -544,6 +547,7 @@ export class Vm implements Project {
 
     this.answerVisible = false;
     this.timerVisible = false;
+    this.clearTimer();
     this.sttVisibleAtLoad = Array.isArray(project.aiUtilizeBlocks) && project.aiUtilizeBlocks.includes('audio');
     this.sttVisible = this.sttVisibleAtLoad;
     this.variables = [];
@@ -559,6 +563,8 @@ export class Vm implements Project {
         this.answerVisible = Boolean(raw.visible);
       } else if (type === 'timer') {
         this.timerVisible = Boolean(raw.visible);
+        const parsed = cast.parseNumber(raw.value);
+        this.timerIdleValue = typeof parsed === 'number' ? parsed : (raw.value || 0) as VariableValue;
       }
       variable.isCloud = Boolean(raw.isCloud);
       variable.isRealTime = Boolean(raw.isRealTime);
@@ -1275,7 +1281,7 @@ export class Vm implements Project {
     this.frame = 0;
     this.lastTime = null;
     this.accumulator = 0;
-    this.clearTimer();
+    this.clearTimer(false);
     this.extras.started();
     // Restore stored values before the first block on every run.
     this.save.started();
@@ -1433,7 +1439,7 @@ export class Vm implements Project {
     this.soundSpeed = 1;
     this.audio?.setVolume(1);
     this.audio?.setSpeed(1);
-    this.clearTimer();
+    this.clearTimer(false);
     this.renderer?.setScene?.(this.currentSceneId);
     this.clearQuestion();
   }
@@ -1926,11 +1932,12 @@ export class Vm implements Project {
     return clone;
   }
 
-  clearTimer(): void {
+  clearTimer(clearValue = true): void {
     this.timerInit = false;
     this.timerPaused = false;
     this.timerBase = 0;
     this.timerStart = 0;
+    if (clearValue) this.timerIdleValue = 0;
   }
 
   startTimer(): void {
@@ -1960,6 +1967,7 @@ export class Vm implements Project {
       return;
     }
     const wasPaused = this.timerPaused;
+    this.timerIdleValue = 0;
     this.timerBase = 0;
     this.timerStart = this.clock;
     if (wasPaused) {
@@ -1967,12 +1975,12 @@ export class Vm implements Project {
     }
   }
 
-  timerValue(): number {
+  timerValue(): VariableValue {
     if (!this.timerInit) {
-      return 0;
+      return this.timerIdleValue;
     }
     const elapsed = this.timerPaused ? this.timerBase : this.clock - this.timerStart;
-    return Math.max(elapsed / 1000, 0);
+    return elapsed === 0 ? this.timerIdleValue : Math.max(elapsed / 1000, 0);
   }
 }
 

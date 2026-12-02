@@ -1,6 +1,7 @@
 import { Container, Graphics, Text } from 'pixi.js';
 import { entityBounds, type Rect } from '../collision/detect.ts';
-import { stage, type Entity, type Variable } from '../runtime/model.ts';
+import { stage, type Entity, type Variable, type VariableValue } from '../runtime/model.ts';
+import { isNumber } from '../runtime/cast.ts';
 
 const DIALOG_PADDING = 10;
 const DIALOG_FONT = 15;
@@ -159,7 +160,7 @@ export class Overlay {
   private stt: { value: () => string | number; name: () => string; visible: () => boolean } | null = null;
   private answerValue: () => string | number = () => '';
   private answerShown: () => boolean = () => false;
-  private timerValue: () => number = () => 0;
+  private timerValue: () => VariableValue = () => 0;
   private timerShown: () => boolean = () => false;
   private currentScene: () => string = () => '';
   private ownerName: (objectId: string) => string | null = () => null;
@@ -199,7 +200,7 @@ export class Overlay {
     ownerScene?: (objectId: string) => string | null;
     answer: () => string | number;
     answerVisible: () => boolean;
-    timer: () => number;
+    timer: () => VariableValue;
     timerVisible: () => boolean;
     scene: () => string;
     stt?: { value: () => string | number; name: () => string; visible: () => boolean };
@@ -970,10 +971,11 @@ export class Overlay {
       }
       this.timerMonitor.root.visible = true;
       const at = Overlay.builtinHome(timer, TIMER_HOME);
+      const value = this.timerValue();
       this.drawValueMonitor(
         this.timerMonitor,
         timer?.name || '초시계',
-        this.timerValue().toFixed(1),
+        isNumber(value) ? Number(value).toFixed(1).replace('.00', '') : String(value),
         at.x,
         at.y,
         MONITOR_TIMER,

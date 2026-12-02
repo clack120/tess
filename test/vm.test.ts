@@ -1521,7 +1521,7 @@ test('초시계는 시작하기 전까지 0 이고, 멈춘 채 초기화하면 �
   for (let i = 0; i < 30; i += 1) {
     vm.tick();
   }
-  assert.ok(Math.abs(vm.timerValue() - 30 / vm.frameRate) < 1e-6);
+  assert.ok(Math.abs(Number(vm.timerValue()) - 30 / vm.frameRate) < 1e-6);
 
   vm.pauseTimer();
   const held = vm.timerValue();
@@ -1550,7 +1550,7 @@ test('돌고 있는 초시계를 초기화하면 0 부터 다시 센다', () => 
   for (let i = 0; i < 15; i += 1) {
     vm.tick();
   }
-  assert.ok(Math.abs(vm.timerValue() - 15 / vm.frameRate) < 1e-6);
+  assert.ok(Math.abs(Number(vm.timerValue()) - 15 / vm.frameRate) < 1e-6);
 });
 
 test('붓의 투명도는 선과 채우기에 함께 걸린다', () => {

@@ -19,7 +19,9 @@ function setup() {
   return vm;
 }
 
-function near(actual: number, expected: number) {
+function near(actual: string | number | boolean, expected: number) {
+  assert.equal(typeof actual, 'number');
+  if (typeof actual !== 'number') return;
   assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
 }
 
@@ -90,16 +92,16 @@ test('engine pause and stopped project timers exclude elapsed wall time', () => 
   near(vm.timerValue(), 1);
   vm.start();
   vm.advance(10000);
-  const resumed = vm.timerValue();
+  const resumed = Number(vm.timerValue());
   vm.advance(10500);
-  near(vm.timerValue() - resumed, .5);
+  near(Number(vm.timerValue()) - resumed, .5);
   vm.pauseTimer();
-  const held = vm.timerValue();
+  const held = Number(vm.timerValue());
   vm.advance(20000);
   near(vm.timerValue(), held);
   vm.startTimer();
   vm.advance(20500);
-  near(vm.timerValue() - held, .5);
+  near(Number(vm.timerValue()) - held, .5);
   vm.stop();
   vm.start();
   vm.advance(30000);

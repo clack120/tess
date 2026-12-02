@@ -1743,7 +1743,7 @@ export function createOps(vm: Vm) {
       vm.timerVisible = visible;
     },
 
-    timerValue(): number {
+    timerValue(): string | number | boolean {
       return vm.timerValue();
     },
 
