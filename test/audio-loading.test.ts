@@ -253,6 +253,18 @@ test('hash collisions never share unequal audio bytes', async t => {
   assert.equal(decodes.length, 2);
 });
 
+test('shared decode compares the final bytes as well as full words', async t => {
+  stub(t, crypto.subtle, 'digest', async () => new Uint8Array(32).buffer);
+  const { engine, decodes } = setup(t, async input => {
+    const bytes = new Uint8Array(1024 * 1024 + 3);
+    if (String(input) === '/tail') bytes[bytes.length - 1] = 1;
+    if (String(input) === '/word') bytes[bytes.length - 4] = 1;
+    return new Response(bytes);
+  });
+  await engine.preload(['/same', '/copy', '/tail', '/word'].map(url => sound(url, url)));
+  assert.equal(decodes.length, 3);
+});
+
 test('closing while hashing cannot decode or retain the removed sound', async t => {
   let resolveDigest!: (value: ArrayBuffer) => void;
   let digestStarted!: () => void;

@@ -116,6 +116,27 @@ test('text boxes share their style and keep the previous color on invalid input'
   assert.equal(first.text.style.fill.color, 0xff0000);
 });
 
+test('loading fonts refreshes styles for existing text views', async () => {
+  const { create, context } = setup();
+  context.TextStyle = class { constructor(options?: object) { Object.assign(this, options); } };
+  context.document.fonts = { ready: Promise.resolve() };
+  context.CanvasTextMetrics.clearMetrics = () => {};
+  const renderer = create();
+  renderer.textResolution = () => 1;
+  const entity = { type: 'textBox', text: 'Sample', colour: 'red', fontFamily: 'sans-serif', fontSize: 16,
+    width: 100, height: 30, lineBreak: true, dirty: false, measure: () => {} };
+  const view = { text: { style: null as any, anchor: { set() {} }, position: { set() {} } },
+    background: { clear() {} }, decoration: { clear() {} }, colour: null };
+  renderer.views.set(entity, view);
+  renderer.syncTextBox(entity, view);
+  const before = view.text.style;
+  renderer.flush = () => renderer.syncTextBox(entity, view);
+  await renderer.waitForFonts();
+  assert.equal(entity.dirty, true);
+  assert.notEqual(view.text.style, before);
+  assert.equal(view.text.style.fontFamily, 'sans-serif');
+});
+
 test('text baselines follow the two Entry render modes and keep the wrap threshold', () => {
   const { create, context } = setup();
   context.TextStyle = class { constructor(options: object) { Object.assign(this, options); } };

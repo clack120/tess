@@ -199,8 +199,13 @@ export class WebAudioEngine implements AudioEngine {
     const candidates = this.sharedDecodes.get(key);
     for (const candidate of candidates ?? []) {
       const previous = new Uint8Array(candidate.bytes);
+      const words = new Uint32Array(bytes, 0, bytes.byteLength >>> 2);
+      const previousWords = new Uint32Array(candidate.bytes, 0, words.length);
       let equal = true;
-      for (let i = 0; i < input.length; i++) {
+      for (let i = 0; i < words.length; i++) {
+        if (words[i] !== previousWords[i]) { equal = false; break; }
+      }
+      for (let i = words.length * 4; equal && i < input.length; i++) {
         if (input[i] !== previous[i]) { equal = false; break; }
       }
       if (equal) return candidate.promise;

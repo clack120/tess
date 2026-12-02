@@ -162,6 +162,12 @@ function decimalParts(value: number): [bigint, number] {
 const BIG_TENS = Array.from({ length: 33 }, (_, i) => 10n ** BigInt(i));
 const bigTen = (exponent: number): bigint => BIG_TENS[exponent] ?? 10n ** BigInt(exponent);
 
+// Scripts often evaluate the same two divisions for many objects in turn.
+// Keep only the last two finite, nonzero-operand results; a cache miss still
+// uses the exact decimal path below.
+let divisionA1 = NaN, divisionB1 = NaN, divisionResult1 = NaN;
+let divisionA2 = NaN, divisionB2 = NaN, divisionResult2 = NaN;
+
 // If both the coefficient and 10^|exponent| are exact doubles, IEEE arithmetic
 // rounds the same exact decimal rational as Number's decimal string parser.
 function decimalNumber(coefficient: bigint, exponent: number): number {
@@ -182,6 +188,15 @@ function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'di
   // Addition or subtraction of zero preserves the exact decimal value. Keep
   // this after the integer path, which also handles the signs of zero.
   if ((op === 'add' && (a === 0 || b === 0)) || (op === 'sub' && b === 0)) return result;
+  if (op === 'div') {
+    if (a === divisionA1 && b === divisionB1) return divisionResult1;
+    if (a === divisionA2 && b === divisionB2) {
+      const previousA = divisionA1, previousB = divisionB1, previousResult = divisionResult1;
+      divisionA1 = divisionA2; divisionB1 = divisionB2; divisionResult1 = divisionResult2;
+      divisionA2 = previousA; divisionB2 = previousB; divisionResult2 = previousResult;
+      return divisionResult1;
+    }
+  }
   const [left, leftExp] = decimalParts(a);
   const [right, rightExp] = decimalParts(b);
   if (op === 'mul') return decimalNumber(left * right, leftExp + rightExp);
@@ -196,8 +211,10 @@ function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'di
     if (magnitude(remainder) * 2n >= magnitude(denominator)) {
       quotient += (numerator < 0n) !== (denominator < 0n) ? -1n : 1n;
     }
-    if (quotient === 0n && (a < 0) !== (b < 0)) return -0;
-    return decimalNumber(quotient, -MAX_DECIMALS);
+    const value = quotient === 0n && (a < 0) !== (b < 0) ? -0 : decimalNumber(quotient, -MAX_DECIMALS);
+    divisionA2 = divisionA1; divisionB2 = divisionB1; divisionResult2 = divisionResult1;
+    divisionA1 = a; divisionB1 = b; divisionResult1 = value;
+    return value;
   }
   const exponent = Math.min(leftExp, rightExp);
   const l = left * bigTen(leftExp - exponent);

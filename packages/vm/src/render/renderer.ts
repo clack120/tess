@@ -145,6 +145,7 @@ interface EntityView {
   colour: Ink | null;
   textVersion?: number;
   textLayout?: readonly unknown[];
+  textStyleInputs?: readonly [string, number, boolean, boolean, number, boolean, number, number, number, string, TextStyle];
   canvasTextY?: number;
   // Keep strokes and fills just below their source entity.
   brush: PenView | null;
@@ -1549,7 +1550,7 @@ export class PixiRenderer implements Renderer {
     const decoration = view.decoration!;
     const ink = usableColor(entity.colour);
     view.colour = ink ?? view.colour ?? BLACK;
-    const style = this.textStyle(entity, view.colour);
+    const style = this.textStyle(entity, view.colour, view);
     // Movement and rotation mark the entity dirty too, but do not change any
     // local text geometry. Avoid clearing Pixi Graphics for those updates.
     // The style identity also changes when fonts finish loading.
@@ -1721,10 +1722,15 @@ export class PixiRenderer implements Renderer {
   }
 
   // Pixi shares text textures when the content, style, and resolution match.
-  private textStyle(entity: Entity, fill: Ink): TextStyle {
+  private textStyle(entity: Entity, fill: Ink, view?: EntityView): TextStyle {
     const { fontFamily, fontSize, fontBold, fontItalic, textAlign, lineBreak, width } = entity;
     const align = textAlign === 1 ? 'left' : textAlign === 2 ? 'right' : 'center';
     const wrapWidth = lineBreak ? width : 0;
+    const old = view?.textStyleInputs;
+    if (old && old[0] === fontFamily && Object.is(old[1], fontSize) && old[2] === fontBold &&
+        old[3] === fontItalic && Object.is(old[4], textAlign) && old[5] === lineBreak &&
+        Object.is(old[6], wrapWidth) && Object.is(old[7], fill.color) && Object.is(old[8], fill.alpha) &&
+        this.textStyles.get(old[9]) === old[10]) return old[10];
     const key = JSON.stringify([fontFamily, fontSize, fontBold, fontItalic, align, lineBreak, wrapWidth, fill.color, fill.alpha]);
     let style = this.textStyles.get(key);
     if (!style) {
@@ -1739,6 +1745,8 @@ export class PixiRenderer implements Renderer {
         this.textStyles.delete(this.textStyles.keys().next().value!);
       }
     }
+    if (view) view.textStyleInputs = [fontFamily, fontSize, fontBold, fontItalic, textAlign, lineBreak,
+      wrapWidth, fill.color, fill.alpha, key, style];
     return style;
   }
 

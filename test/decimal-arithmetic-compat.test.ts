@@ -24,3 +24,16 @@ test('decimal arithmetic matches Entry at conversion and exponent boundaries', (
     }
   }
 });
+
+test('repeated and alternating divisions keep Entry rounding and zero signs', () => {
+  const pairs = [[68, 13.15], [-1, 1e21], [1, 2e20], [Number.MIN_VALUE, -2],
+    [0, -2], [-0, 2], [1, 0], [-1, 0], [NaN, 2], [Infinity, -2]] as const;
+  for (let round = 0; round < 3; round++) {
+    for (const [a, b] of pairs) {
+      const expected = new BigNumber(a).div(b).toNumber();
+      assert.ok(Object.is(divNum(a, b), expected), `${a} / ${b}`);
+      assert.ok(Object.is(divNum(68, 13.15), new BigNumber(68).div(13.15).toNumber()));
+      assert.ok(Object.is(divNum(a, b), expected), `${a} / ${b} after another division`);
+    }
+  }
+});
