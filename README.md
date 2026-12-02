@@ -51,6 +51,20 @@ bun entropy run examples/all_blocks.etp --entry
 - [`packages/extension`](./packages/extension/README.md) 은 playentry.org 작품 페이지의 실행기를 Entropy로 바꾸는 브라우저 확장입니다. 작품의 원래 블록을 그대로 실행합니다.
 - `bun run build:offline`으로 만든 `build/entropy-offline.html`은 서버나 인터넷 없이 `.ent` 파일을 실행합니다. 파일을 화면에 놓거나 선택하면 실행되며, 우클릭 메뉴에서 정지·실행·일시정지·디버그를 선택할 수 있습니다. 처음 빌드할 때 엔트리 글꼴을 받아 `build/offline-fonts/`에 보관합니다. 작품에 빠진 그림·소리, 온라인 API와 하드웨어 기능은 사용할 수 없습니다. 공유 변수와 저장 기능은 브라우저의 로컬 저장소를 사용합니다.
 
+## EntryJS 배포 변경 확인
+
+GitHub Actions의 `Check EntryJS deployment`는 매일 03:23 UTC에 실제 서비스의 `entry.min.js`를 내려받아 [기준 SHA-256](.github/entryjs-baseline.json)과 비교합니다. 바뀌면 기준·직전·현재 해시, 기준 기록 당시와 현재의 `@entrylabs/entry` lockfile 버전이 담긴 이슈를 만듭니다. 이슈가 마지막 관찰 상태를 기록하므로 같은 배포에는 반복 알림을 보내지 않고 이전 해시로 돌아가거나 재배포된 경우에도 새 이슈를 만듭니다. GitHub 저장소의 이슈 알림 설정에 따라 알림을 받습니다.
+
+이 검사는 해당 JS 파일만 감시합니다. 앱의 다른 청크·리소스나 동작 변경은 확인하지 않으며, 서비스 배포 파일이 기록된 npm 버전과 일치한다는 보장도 없습니다. 다운로드나 GitHub API가 실패하면 변경으로 처리하지 않고 Actions 작업을 실패시킵니다.
+
+변경 내용을 확인하고 새 배포를 기준으로 삼으려면 다음을 실행하고, 생성된 기준 파일을 검토한 뒤 커밋하세요.
+
+```bash
+node scripts/check-entryjs-deployment.mjs --update-baseline
+```
+
+기준은 자동 갱신되지 않습니다. 감지 이슈 본문의 `entryjs-deployment-v3` 마커는 마지막 관찰 상태이므로 지우거나 수정하지 마세요. 검사가 실행되는 사이에 바뀌었다가 원래대로 돌아온 배포는 감지할 수 없습니다. 예약 감시는 이 워크플로와 기준 파일이 GitHub 기본 브랜치에 반영되고 Actions와 Issues가 활성화된 뒤에 작동합니다. Actions 화면에서 수동으로도 실행할 수 있습니다.
+
 ## 편집기
 
 - [VS Code](./editors/vscode/README.md)에서 ETP 문법 강조, 괄호 짝 맞추기, 블록 들여쓰기를 쓸 수 있습니다.

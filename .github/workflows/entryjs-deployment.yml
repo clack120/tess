@@ -1,0 +1,30 @@
+name: Check EntryJS deployment
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: entryjs-deployment-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test deployment check
+        run: node --test test/entryjs-deployment.test.mjs
+      - name: Compare deployed EntryJS and report changes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/check-entryjs-deployment.mjs
