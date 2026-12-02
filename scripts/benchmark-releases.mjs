@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { loadProject } from '@entropy/vm';
 import { assetRoutes, withServedAssets } from '@entropy/player';
 import { chromium } from 'playwright-core';
+import { summarizeCpuProfile } from './cpu-profile.ts';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(name); if (i < 0) return fallback; const value = args[i + 1]; if (!value || value.startsWith('--')) throw new Error(`Missing ${name}`); return value; };
@@ -13,6 +14,7 @@ const oldFile = opt('--old', ''), newFile = opt('--new', ''), projectFile = opt(
 const out = opt('--out', ''), screenDir = opt('--screens', '');
 const runs = Number(opt('--runs', '3')), warmup = Number(opt('--warmup', '3')), seconds = Number(opt('--seconds', '5'));
 const checkpointFrames = Number(opt('--checkpoint-frames', '0'));
+const profile = args.includes('--profile');
 const executablePath = opt('--chromium', process.env.CHROMIUM_PATH || undefined);
 const targetScene = opt('--scene', '');
 if (!oldFile || !newFile || !projectFile || !out || !screenDir || !Number.isInteger(runs) || runs < 1 || !Number.isFinite(warmup) || warmup < 0 || !Number.isFinite(seconds) || seconds <= 0 || !Number.isInteger(checkpointFrames) || checkpointFrames < 0) throw Error('Usage: bun scripts/benchmark-releases.mjs --old old.user.js --new new.user.js --project work.ent --out private.jsonl --screens private-dir');
@@ -26,7 +28,7 @@ const offline = fs.readFileSync('build/entropy-offline.html', 'utf8');
 const first = offline.indexOf('<style>\n'), last = offline.indexOf('\nhtml,body,#stage', first);
 if (first < 0 || last < 0) throw Error('Build offline HTML first to supply fixed fonts');
 const fonts = offline.slice(first + '<style>\n'.length, last);
-const config = { harnessVersion: 2, checkpointFrames, projectHash: projectDigest.digest('hex'), oldHash: digest(oldCode), newHash: digest(newCode), fontsHash: digest(fonts), warmup, seconds, targetSceneHash: targetScene ? digest(targetScene) : '' };
+const config = { harnessVersion: 2, checkpointFrames, profile, projectHash: projectDigest.digest('hex'), oldHash: digest(oldCode), newHash: digest(newCode), fontsHash: digest(fonts), warmup, seconds, targetSceneHash: targetScene ? digest(targetScene) : '' };
 fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
 fs.mkdirSync(screenDir, { recursive: true, mode: 0o700 });
 if ((fs.statSync(screenDir).mode & 0o077) !== 0) throw Error('Screenshot directory must be private');
@@ -39,7 +41,7 @@ if (raw && !raw.endsWith('\n')) {
   raw = raw.slice(0, boundary);
 }
 const saved = raw.split('\n').filter(Boolean).map(line => JSON.parse(line));
-if (saved.some(row => Object.entries(config).some(([key, value]) => row[key] !== value))) throw Error('Output has different input or timing settings');
+if (saved.some(row => Object.entries(config).some(([key, value]) => (key === 'profile' ? (row[key] ?? false) : row[key]) !== value))) throw Error('Output has different input or timing settings');
 const completed = new Set(saved.filter(row => row.ok).map(row => `${row.variant}:${row.run}`));
 const save = row => { fs.appendFileSync(out, JSON.stringify(row) + '\n', { mode: 0o600 }); saved.push(row); console.log(JSON.stringify(row)); };
 const loaded = await loadProject(projectFile);
@@ -120,6 +122,7 @@ try {
       await page.waitForTimeout(warmup * 1000);
       phase = 'sample';
       const cdp = await page.context().newCDPSession(page); await cdp.send('Performance.enable');
+      if (profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.start'); }
       const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(x => [x.name, x.value]));
       const before = await metrics(), procBefore = (await browserCdp.send('SystemInfo.getProcessInfo')).processInfo;
       const sample = await page.evaluate(async seconds => {
@@ -131,6 +134,7 @@ try {
         return { elapsedMs: performance.now()-start, frames: vm.frame-frame, rafFrames: intervals.length, medianFrameMs: intervals[Math.floor(intervals.length*.5)] ?? null, p95FrameMs: intervals[Math.floor(intervals.length*.95)] ?? null, sceneChanged: changed || vm.currentSceneId !== scene, sceneId: vm.currentSceneId, state: vm.state, unknownCount: unknown instanceof Map ? unknown.size : null, vmErrors: Array.isArray(errors) ? errors.length : null, display: canvas ? { pixelWidth: canvas.width, pixelHeight: canvas.height, cssWidth: rect.width, cssHeight: rect.height, dpr: devicePixelRatio } : null };
       }, seconds);
       const after = await metrics(), procAfter = (await browserCdp.send('SystemInfo.getProcessInfo')).processInfo;
+      const cpuProfile = profile ? summarizeCpuProfile((await cdp.send('Profiler.stop')).profile) : undefined;
       const prev = new Map(procBefore.map(p => [p.id, p])); const processCpuSeconds = {};
       for (const p of procAfter) { const old = prev.get(p.id); if (old?.type === p.type) processCpuSeconds[p.type] = (processCpuSeconds[p.type] ?? 0) + Math.max(0,p.cpuTime-old.cpuTime); }
       const screenshot = await page.locator('.entropy-player canvas').first().screenshot();
@@ -148,7 +152,7 @@ try {
         : reasons.some(reason => reason.startsWith('checkpoint_') || reason === 'idle_screen_diff' || reason === 'display_mismatch' || reason === 'engine_scene_mismatch') ? 'mismatch'
         : (reasons.length || !peer.ok) ? 'unverified' : 'checkpoint_match';
       const cdpSeconds = Object.fromEntries(['TaskDuration','ScriptDuration','LayoutDuration','RecalcStyleDuration'].map(k => [k, (after[k] ?? 0) - (before[k] ?? 0)]));
-      const row = { ...config, browserVersion: version, variant, run, ok: !reasons.length, reasons, readyMs, sceneHash, ...sample, cdpSeconds, processCpuSeconds, missing, blocked, pageErrors, idleScreenshotFile: idleFile, idleScreenshotHash: digest(idleScreenshot), checkpointFile, checkpointHash, checkpointStateHash, checkpointSceneHash, checkpointClock, qualityStatus, endScreenDiff: peer ? peer.screenshotHash !== digest(screenshot) : null, screenshotFile, screenshotHash: digest(screenshot) };
+      const row = { ...config, browserVersion: version, variant, run, ok: !reasons.length, reasons, readyMs, sceneHash, ...sample, cdpSeconds, processCpuSeconds, cpuProfile, missing, blocked, pageErrors, idleScreenshotFile: idleFile, idleScreenshotHash: digest(idleScreenshot), checkpointFile, checkpointHash, checkpointStateHash, checkpointSceneHash, checkpointClock, qualityStatus, endScreenDiff: peer ? peer.screenshotHash !== digest(screenshot) : null, screenshotFile, screenshotHash: digest(screenshot) };
       if (!row.ok) failed = true; save(row);
     } catch (error) { failed = true; save({ ...config, browserVersion: version, variant, run, ok: false, phase, errorType: ['TimeoutError','TypeError','AbortError'].includes(error?.name) ? error.name : 'Error', missing, blocked, pageErrors }); }
     finally { await context.close(); }

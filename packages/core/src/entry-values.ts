@@ -144,9 +144,13 @@ const DECIMAL_PARTS_CACHE_LIMIT = 256;
 function decimalParts(value: number): [bigint, number] {
   const cached = decimalPartsCache.get(value);
   if (cached) return cached;
-  const [coefficient, exponentText] = String(value).split('e');
-  const [whole, fraction = ''] = coefficient!.split('.');
-  const result: [bigint, number] = [BigInt(whole! + fraction), Number(exponentText ?? 0) - fraction.length];
+  const text = String(value);
+  const e = text.indexOf('e');
+  const dot = text.indexOf('.');
+  const end = e < 0 ? text.length : e;
+  const digits = dot < 0 ? text.slice(0, end) : text.slice(0, dot) + text.slice(dot + 1, end);
+  const exponent = (e < 0 ? 0 : Number(text.slice(e + 1))) - (dot < 0 ? 0 : end - dot - 1);
+  const result: [bigint, number] = [BigInt(digits), exponent];
   // Bound memory when scripts generate many distinct values.
   if (decimalPartsCache.size >= DECIMAL_PARTS_CACHE_LIMIT) decimalPartsCache.clear();
   decimalPartsCache.set(value, result);
