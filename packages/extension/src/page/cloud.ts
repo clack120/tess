@@ -345,7 +345,12 @@ export class CloudClient implements VariableStore {
       const byKey = action.key ? arr.findIndex(item => item.key === action.key) : -1;
       const index = action.key ? byKey : action.index;
       if (action.type === 'insert') {
-        arr.splice(action.index, 0, { data: action.data, key: action.key || this.generateKey() });
+        // Entry's server may supply the item before which the insertion was
+        // ordered. Indices alone can be stale after another user's edit.
+        const anchor = typeof action.anchor === 'string' && action.anchor
+          ? arr.findIndex(item => item.key === action.anchor) : -1;
+        const position = action.anchor === '' ? arr.length : anchor >= 0 ? anchor : action.index;
+        arr.splice(position, 0, { data: action.data, key: action.key || this.generateKey() });
       } else if (action.type === 'append') {
         arr.push({ data: action.data, key: action.key || this.generateKey() });
       } else if (action.type === 'delete') {

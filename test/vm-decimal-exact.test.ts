@@ -42,7 +42,7 @@ end`);
 test('decimal result remains exact after the bounded operand cache is replaced', () => {
   const left = 9.7724418, right = 6.1954655e-15;
   assert.equal(cast.addNum(left, right), 9.772441800000006);
-  for (let i = 0; i < 300; i++) cast.mulNum(i + 0.25, i + 0.75);
+  for (let i = 0; i < 1100; i++) cast.mulNum(i + 0.25, i + 0.75);
   assert.equal(cast.addNum(left, right), 9.772441800000006);
   assert.ok(Object.is(cast.divNum(-1, 1e21), -0));
 });

@@ -36,6 +36,43 @@ test('cloud list writes retain local values before a list arrives from the serve
   assert.equal(actions.length, 2, 'a repeated write sends no duplicate inserts');
 });
 
+test('cloud list insertions use the server anchor and fall back to the supplied index', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(_data: string) {}
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['list', 'list']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 1000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  const message = (name: string, payload: unknown) => socket.onmessage!({ data: '42' + JSON.stringify([name, payload]) });
+  message('welcome', { variables: [{ id: 'list', variableType: 'list', array: [{ key: 'a', data: 'a' }, { key: 'b', data: 'b' }] }] });
+  await connecting;
+  const insert = (key: string, anchor: string | undefined, index: number) => {
+    message('action', { id: 'list', variableType: 'list', type: 'insert', key, data: key, anchor, index });
+  };
+  insert('x', 'b', 0);
+  assert.deepEqual((cloud.read('list') as any[]).map(item => item.data), ['a', 'x', 'b']);
+  insert('end', '', 0);
+  assert.deepEqual((cloud.read('list') as any[]).map(item => item.data), ['a', 'x', 'b', 'end']);
+  insert('fallback', 'missing', 1);
+  assert.deepEqual((cloud.read('list') as any[]).map(item => item.data), ['a', 'fallback', 'x', 'b', 'end']);
+  insert('legacy', undefined, 2);
+  assert.deepEqual((cloud.read('list') as any[]).map(item => item.data), ['a', 'fallback', 'legacy', 'x', 'b', 'end']);
+  message('action', { id: 'list', variableType: 'list', type: 'delete', key: 'x', index: 0 });
+  assert.deepEqual((cloud.read('list') as any[]).map(item => item.data), ['a', 'fallback', 'legacy', 'b', 'end']);
+});
+
 test('scalar writes send the Entry value field even before a database ID is known', t => {
   const { cloud, actions } = client(t, null);
   (cloud as any).variableMongoIds.clear();

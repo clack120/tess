@@ -139,7 +139,7 @@ export function decimals(x: number): number {
 // Entry constructs BigNumber from each number's decimal spelling. Preserve those
 // exact decimals until the final conversion to a JavaScript number.
 const decimalPartsCache = new Map<number, [bigint, number]>();
-const DECIMAL_PARTS_CACHE_LIMIT = 256;
+const DECIMAL_PARTS_CACHE_LIMIT = 1024;
 
 function decimalParts(value: number): [bigint, number] {
   const cached = decimalPartsCache.get(value);
