@@ -118,6 +118,7 @@ interface TableView {
   frame: Graphics;
   title: Text;
   cells: Text[];
+  geometry: [number, number, number, number] | null;
 }
 
 interface MonitorView {
@@ -259,7 +260,7 @@ export class Overlay {
       });
       root.addChild(frame, title);
       this.tableLayer.addChild(root);
-      this.tableView = { root, frame, title, cells: [] };
+      this.tableView = { root, frame, title, cells: [], geometry: null };
     }
     const view = this.tableView;
     const box = Overlay.tableBox();
@@ -272,23 +273,29 @@ export class Overlay {
     const room = box.height - TABLE_TITLE_HEIGHT - TABLE_HEAD_HEIGHT;
     const shown = Math.max(0, Math.min(table.rows.length, Math.floor(room / TABLE_ROW_HEIGHT)));
 
-    view.frame.clear();
-    this.drawWindowFrame(view, box);
-    view.frame
-      .rect(0, TABLE_TITLE_HEIGHT, box.width, TABLE_HEAD_HEIGHT)
-      .fill({ color: TABLE_HEAD_BG });
     const gridTop = TABLE_TITLE_HEIGHT;
-    for (let column = 0; column <= columns; column += 1) {
-      const x = TABLE_INDEX_WIDTH + column * cellWidth;
-      view.frame.moveTo(x, gridTop).lineTo(x, gridTop + TABLE_HEAD_HEIGHT + shown * TABLE_ROW_HEIGHT);
+    const previous = view.geometry;
+    if (!previous || previous[0] !== box.width || previous[1] !== box.height || previous[2] !== columns || previous[3] !== shown) {
+      // Values can change every frame without changing the static table grid.
+      // Retaining its Graphics avoids rebuilding it and invalidating the stage.
+      view.frame.clear();
+      this.drawWindowFrame(view, box);
+      view.frame
+        .rect(0, TABLE_TITLE_HEIGHT, box.width, TABLE_HEAD_HEIGHT)
+        .fill({ color: TABLE_HEAD_BG });
+      for (let column = 0; column <= columns; column += 1) {
+        const x = TABLE_INDEX_WIDTH + column * cellWidth;
+        view.frame.moveTo(x, gridTop).lineTo(x, gridTop + TABLE_HEAD_HEIGHT + shown * TABLE_ROW_HEIGHT);
+      }
+      view.frame.moveTo(TABLE_INDEX_WIDTH - TABLE_INDEX_WIDTH, gridTop + TABLE_HEAD_HEIGHT)
+        .lineTo(box.width, gridTop + TABLE_HEAD_HEIGHT);
+      for (let row = 1; row <= shown; row += 1) {
+        const y = gridTop + TABLE_HEAD_HEIGHT + row * TABLE_ROW_HEIGHT;
+        view.frame.moveTo(0, y).lineTo(box.width, y);
+      }
+      view.frame.stroke({ width: 1, color: TABLE_LINE });
+      view.geometry = [box.width, box.height, columns, shown];
     }
-    view.frame.moveTo(TABLE_INDEX_WIDTH - TABLE_INDEX_WIDTH, gridTop + TABLE_HEAD_HEIGHT)
-      .lineTo(box.width, gridTop + TABLE_HEAD_HEIGHT);
-    for (let row = 1; row <= shown; row += 1) {
-      const y = gridTop + TABLE_HEAD_HEIGHT + row * TABLE_ROW_HEIGHT;
-      view.frame.moveTo(0, y).lineTo(box.width, y);
-    }
-    view.frame.stroke({ width: 1, color: TABLE_LINE });
 
     const texts: Array<{ text: string; x: number; y: number; head: boolean }> = [];
     table.fields.forEach((field, column) => {

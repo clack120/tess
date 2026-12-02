@@ -411,7 +411,7 @@ test('entering an unloaded scene refreshes static costumes and never stretches a
   const entity = { target: { sceneId: 'second' }, picture: first, visible: true, dirty: true,
     x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, effect: { alpha: 1 }, width: 10, height: 10, regX: 0, regY: 0 };
   const sprite: any = { texture: {}, visible: true };
-  const view = { root: { position: { set() {} }, scale: { set() {} }, pivot: { set() {} }, destroy() {} }, sprite, stamps: [] };
+  const view = { entity, root: { position: { set() {} }, scale: { set() {} }, pivot: { set() {} }, destroy() {} }, sprite, stamps: [] };
   renderer.views.set(entity, view);
   renderer.sceneLayers.set('first', { visible: true, destroy() {} });
   renderer.sceneLayers.set('second', { visible: false, destroy() {} });
@@ -646,7 +646,7 @@ test('hidden views keep pending updates without drawing until they become visibl
   const renderer = create();
   const layer = { visible: true };
   const entity = { target: { sceneId: 's' }, visible: false, dirty: true };
-  const view = { root: { visible: false } };
+  const view = { entity, root: { visible: false } };
   renderer.views.set(entity, view);
   renderer.sceneLayers.set('s', layer);
   let syncs = 0, draws = 0;
@@ -850,4 +850,24 @@ test('solid bottom background clears only while every rendering condition stays 
   sprite.texture.source.resource = new Bitmap();
   context.document.createElement = () => { throw new Error('readback failed'); };
   check(); assert.equal(sprite.renderable, true, 'readback failure keeps normal rendering');
+});
+
+test('view updates retain insertion order when sync removes or adds another view', () => {
+  const { create } = setup();
+  const renderer = create();
+  const entity = (id: string) => ({ id, target: { sceneId: 's' }, visible: true, dirty: true });
+  const a = entity('a'), b = entity('b'), c = entity('c'), d = entity('d');
+  const view = (item: ReturnType<typeof entity>) => ({ entity: item, root: { visible: true } });
+  renderer.sceneLayers.set('s', { visible: true });
+  renderer.views.set(a, view(a)); renderer.views.set(b, view(b)); renderer.views.set(c, view(c));
+  const synced: string[] = [];
+  renderer.sync = (item: ReturnType<typeof entity>) => {
+    synced.push(item.id);
+    if (item === a) { renderer.views.delete(b); renderer.views.set(d, view(d)); }
+  };
+  renderer.groupChanged = () => false;
+  renderer.draw = () => { renderer.redraw = false; };
+  renderer.flush();
+  assert.deepEqual(synced, ['a', 'c', 'd']);
+  assert.equal(a.dirty, false); assert.equal(b.dirty, true); assert.equal(c.dirty, false); assert.equal(d.dirty, false);
 });

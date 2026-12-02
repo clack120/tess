@@ -129,7 +129,7 @@ interface TextHitMask {
 }
 
 interface EntityView {
-  entity: Entity;
+  readonly entity: Entity;
   root: Container;
   sprite: Sprite | null;
   background: Graphics | null;
@@ -1280,7 +1280,8 @@ export class PixiRenderer implements Renderer {
     if (this.solidClear && (this.app.renderer.background.alpha !== 1
       || this.app.renderer.background.color.toNumber() !== this.solidClear.color)) this.redraw = true;
     if (this.videoSprite) { this.videoSprite.texture.source.update(); this.redraw = true; }
-    for (const [entity, view] of this.views) {
+    for (const view of this.views.values()) {
+      const entity = view.entity;
       if (entity.dirty) {
         const layer = this.sceneLayers.get(entity.target.sceneId);
         // Keep hidden views dirty until they become visible: syncing them queues
