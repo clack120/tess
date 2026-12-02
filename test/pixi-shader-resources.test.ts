@@ -57,3 +57,32 @@ test('shader precision detection accepts null results in every shipped Pixi entr
     }
   }
 });
+
+test('different texture limits use matching shaders across renderer instances', async () => {
+  const root = path.resolve(path.dirname(require.resolve('pixi.js')), '..');
+  const modules = [
+    ['CommonJS', await import(require.resolve('pixi.js'))],
+    ['ESM', await import(path.join(root, 'lib/index.mjs'))],
+    ['browser bundle', browser],
+  ] as const;
+  for (const [name, pixi] of modules) {
+    const previous = pixi.DOMAdapter.get();
+    pixi.DOMAdapter.set({ ...previous, createCanvas: () => ({ getContext: () => null }) as never });
+    try {
+      const low = new pixi.DefaultBatcher({ maxTextures: 4 });
+      const high = new pixi.DefaultBatcher({ maxTextures: 16 });
+      const lowAgain = new pixi.DefaultBatcher({ maxTextures: 4 });
+      assert.equal(low.shader.maxTextures, 4, name);
+      assert.equal(high.shader.maxTextures, 16, name);
+      assert.equal(lowAgain.shader, low.shader, `${name}: same-size shaders are reused`);
+      assert.notEqual(low.shader, high.shader, `${name}: different sizes need different shaders`);
+      low._updateMaxTextures(16);
+      assert.equal(low.shader, high.shader, `${name}: resizing reuses the matching shader`);
+      low._updateMaxTextures(4);
+      assert.equal(low.shader, lowAgain.shader, `${name}: resizing back restores the first shader`);
+      low.destroy(); high.destroy(); lowAgain.destroy();
+    } finally {
+      pixi.DOMAdapter.set(previous);
+    }
+  }
+});

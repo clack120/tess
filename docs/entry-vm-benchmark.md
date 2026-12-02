@@ -14,6 +14,8 @@ bun scripts/benchmark-entry-vm.mjs \
 
 각 줄의 `startupMs`는 페이지 로드부터 실행 시작 및 선택한 장면 도착까지의 시간입니다. `rafFrames`, `elapsedMs`, `medianFrameMs`, `p95FrameMs`는 페이지의 화면 갱신 간격이고, Tess의 `state.frames`는 VM 프레임 수입니다. `display`는 캔버스의 물리 픽셀, CSS 크기, DPR과 백엔드를 기록합니다. `cdpSeconds`는 Chromium Performance 도구가 보고한 메인 스레드 작업·스크립트·레이아웃 시간입니다. `processCpuSeconds`는 측정 전후에 존재한 브라우저 프로세스의 종류별 CPU 시간이며, 여러 스레드를 합산하므로 측정 벽시계 시간을 넘을 수 있습니다. GPU 프로세스의 CPU 시간은 GPU 실행 시간 자체가 아니며, 요청 제출 후 GPU나 합성 대기 시간은 별도로 표시하지 않습니다. 오류나 미구현 블록 목록도 함께 확인하세요.
 
+`--screens`를 지정하면 각 실행의 측정이 끝난 직후 보이는 캔버스를 캡처해 결과 파일 옆의 `<결과 파일>.screens/`에 저장하고, JSONL의 `screenshotFile`에 파일 이름을 기록합니다. 새 디렉터리와 파일은 소유자만 접근할 수 있도록 만들며 작품 화면이 포함되므로 비공개로 취급하세요. 두 캡처는 서로 다른 실행 시각의 CSS 크기 화면이므로 애니메이션·입력·배율 차이가 날 수 있습니다. 이를 자동으로 픽셀 동치나 호환성 통과로 판정하지 말고 직접 확인하세요. 캡처를 잃어버린 실행은 재개할 때 다시 측정합니다. 이 옵션을 변경할 때는 새 결과 파일을 사용하세요.
+
 진단 옵션 `--engine tess --instrument-render`는 렌더러 메서드 시간, 활성 필터, WebGL 그리기·프레임버퍼 호출과 오브젝트 상태를 수집합니다. WebGL 타이머 확장이 제공되면 완료된 Tess 그리기 요청의 GPU 시간도 기록하며, 대기 중이거나 disjoint 상태로 버린 표본 수를 함께 봐야 합니다. Canvas2D로 동작하는 Entry의 GPU 시간은 이 타이머로 측정하지 않습니다. 계측 자체가 실행을 느리게 하므로 일반 실행과 따로 기록하세요. `--profile`은 Chromium CPU 프로파일의 상위 함수를 기록합니다. `--engine tess --no-draw`와 `--engine tess --no-render`는 각각 그리기 또는 전체 렌더러 처리를 끄는 **원인 분리 실험**입니다. 화면이 정상 표시되지 않으므로 이 수치는 실제 플레이어 성능이나 Entry 대비 속도로 사용하면 안 됩니다.
 
 `--engine tess --instrument-render --gpu-passes`는 각 WebGL 그리기 호출에 타이머를 추가합니다. 이 계측은 큐잉과 동기화의 영향을 받을 수 있어 개별 셰이더의 정확한 실행 시간으로 해석하면 안 됩니다. `--engine tess --diagnostic-no-msaa`는 원인 분리를 위해 측정 페이지에서만 안티앨리어싱을 끕니다. 화면 품질이 달라지므로 이 결과 역시 실제 플레이어 성능 비교에 사용하면 안 됩니다.

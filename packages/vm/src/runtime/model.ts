@@ -166,6 +166,11 @@ function lookup<T extends { id: string; name: string }>(items: T[], value: unkno
 
 let entitySeq = 0;
 
+// Entry serializes entity geometry to two decimal places before cloning.
+function cloneCoordinate(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 export class Entity {
   readonly target: Target;
   readonly id: string;
@@ -523,18 +528,20 @@ export class Target {
 
   addClone(source: Entity): Entity {
     const clone = new Entity(this, true);
-    clone.x = source.x;
-    clone.y = source.y;
-    clone.regX = source.regX;
-    clone.regY = source.regY;
+    // Entry clones through Entity.toJSON(), which rounds geometric values.
+    clone.x = cloneCoordinate(source.x);
+    clone.y = cloneCoordinate(source.y);
+    clone.regX = clone.type === 'textBox' ? 0 : cloneCoordinate(source.regX);
+    clone.regY = clone.type === 'textBox' ? 0 : cloneCoordinate(source.regY);
     clone.scaleX = source.scaleX;
     clone.scaleY = source.scaleY;
-    clone.scaleOriginX = source.scaleOriginX;
-    clone.scaleOriginY = source.scaleOriginY;
-    clone.rotation = source.rotation;
-    clone.direction = source.direction;
-    clone.width = source.width;
-    clone.height = source.height;
+    // syncModel_ uses the source's current scales as the clone's baseline.
+    clone.scaleOriginX = source.scaleX;
+    clone.scaleOriginY = source.scaleY;
+    clone.rotation = mod(this.rotateMethod === 'free' ? cloneCoordinate(source.rotation) : 0, 360);
+    clone.direction = mod(cloneCoordinate(source.direction), 360);
+    clone.width = cloneCoordinate(source.width);
+    clone.height = cloneCoordinate(source.height);
     clone.visible = source.visible;
     clone.picture = source.picture;
     clone.effect = { ...source.effect };

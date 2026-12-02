@@ -139,3 +139,45 @@ diff --git a/lib/scene/text/canvas/CanvasTextMetrics.mjs b/lib/scene/text/canvas
      if (font) {
        delete _CanvasTextMetrics._fonts[font];
      } else {
+diff --git a/lib/rendering/batcher/shared/DefaultBatcher.js b/lib/rendering/batcher/shared/DefaultBatcher.js
+--- a/lib/rendering/batcher/shared/DefaultBatcher.js
++++ b/lib/rendering/batcher/shared/DefaultBatcher.js
+@@ -9 +9 @@
+-let defaultShader = null;
++const defaultShaders = new Map();
+@@ -17 +17,2 @@
+-    defaultShader ?? (defaultShader = new DefaultShader.DefaultShader(options.maxTextures));
++    let defaultShader = defaultShaders.get(options.maxTextures);
++    if (!defaultShader) defaultShaders.set(options.maxTextures, defaultShader = new DefaultShader.DefaultShader(options.maxTextures));
+@@ -110 +111,2 @@
+-    defaultShader = new DefaultShader.DefaultShader(maxTextures);
++    let defaultShader = defaultShaders.get(maxTextures);
++    if (!defaultShader) defaultShaders.set(maxTextures, defaultShader = new DefaultShader.DefaultShader(maxTextures));
+diff --git a/lib/rendering/batcher/shared/DefaultBatcher.mjs b/lib/rendering/batcher/shared/DefaultBatcher.mjs
+--- a/lib/rendering/batcher/shared/DefaultBatcher.mjs
++++ b/lib/rendering/batcher/shared/DefaultBatcher.mjs
+@@ -7 +7 @@
+-let defaultShader = null;
++const defaultShaders = new Map();
+@@ -15 +15,2 @@
+-    defaultShader ?? (defaultShader = new DefaultShader(options.maxTextures));
++    let defaultShader = defaultShaders.get(options.maxTextures);
++    if (!defaultShader) defaultShaders.set(options.maxTextures, defaultShader = new DefaultShader(options.maxTextures));
+@@ -108 +109,2 @@
+-    defaultShader = new DefaultShader(maxTextures);
++    let defaultShader = defaultShaders.get(maxTextures);
++    if (!defaultShader) defaultShaders.set(maxTextures, defaultShader = new DefaultShader(maxTextures));
+diff --git a/dist/pixi.mjs b/dist/pixi.mjs
+--- a/dist/pixi.mjs
++++ b/dist/pixi.mjs
+@@ -24584 +24584 @@
+-let defaultShader = null;
++const defaultShaders = new Map();
+@@ -24592 +24592,2 @@
+-    defaultShader != null ? defaultShader : defaultShader = new DefaultShader(options.maxTextures);
++    let defaultShader = defaultShaders.get(options.maxTextures);
++    if (!defaultShader) defaultShaders.set(options.maxTextures, defaultShader = new DefaultShader(options.maxTextures));
+@@ -24685 +24686,2 @@
+-    defaultShader = new DefaultShader(maxTextures);
++    let defaultShader = defaultShaders.get(maxTextures);
++    if (!defaultShader) defaultShaders.set(maxTextures, defaultShader = new DefaultShader(maxTextures));

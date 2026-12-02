@@ -27,6 +27,7 @@ import { fillParts } from './fill.ts';
 import { fetchAsset } from '../web/fetch-retry.ts';
 import { loadYield } from '../web/load-yield.ts';
 import { isSegment, SegmentBatch, SEGMENT_FLOOR } from './segments.ts';
+import { configureSwiftShaderBatching } from './batch-textures.ts';
 import {
   FULLSCREEN_CANVAS_WIDTH,
   MAX_SHARPNESS,
@@ -344,6 +345,12 @@ export class PixiRenderer implements Renderer {
       canvas: options.canvas,
       preference: 'webgl',
     });
+    const renderer = this.app.renderer;
+    if ('gl' in renderer) {
+      configureSwiftShaderBatching(renderer);
+      // Pixi refreshes its hardware limits after a lost WebGL context returns.
+      renderer.runners.contextChange.add({ contextChange: () => configureSwiftShaderBatching(renderer) });
+    }
     this.app.ticker.autoStart = false;
     this.app.ticker.stop();
     this.applyStageSize();

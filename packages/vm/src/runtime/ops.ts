@@ -607,7 +607,12 @@ export function createOps(vm: Vm) {
     },
 
     *waitSecond(seconds: number) {
-      const until = vm.clock + (60 / vm.frameRate) * seconds * 1000;
+      // Entry passes this duration to the browser's setTimeout, whose delay
+      // is converted to a signed 32-bit integer before negative values clamp
+      // to zero. In particular, Infinity and overflowing durations do not
+      // leave a script waiting forever.
+      const delay = Math.max(0, ((60 / vm.frameRate) * seconds * 1000) | 0);
+      const until = vm.clock + delay;
       yield 0;
       while (vm.clock < until) {
         yield 0;

@@ -57,6 +57,31 @@ test('expired deadlines use current wall time without aging newly created deadli
   assert.deepEqual(events, [2020, 2040]);
 });
 
+test('wait durations follow browser timer conversion after Entry FPS scaling', () => {
+  const vm = new Vm({ fps: 60 });
+  for (const seconds of [Infinity, -Infinity, NaN, -1, 2147483.648, 4294967.296]) {
+    vm.clock = 100;
+    const wait = vm.ops.waitSecond(seconds);
+    assert.equal(wait.next().done, false, `initial yield: ${seconds}`);
+    assert.equal(wait.next().done, true, `zero or wrapped delay: ${seconds}`);
+  }
+  vm.clock = 100;
+  const wrapped = vm.ops.waitSecond(4294967.346);
+  assert.equal(wrapped.next().done, false);
+  vm.clock = 149;
+  assert.equal(wrapped.next().done, false);
+  vm.clock = 150;
+  assert.equal(wrapped.next().done, true);
+
+  const scaled = new Vm({ fps: 50 });
+  const fraction = scaled.ops.waitSecond(0.00125); // 1.5 ms becomes 1 ms
+  assert.equal(fraction.next().done, false);
+  scaled.clock = 0.9;
+  assert.equal(fraction.next().done, false);
+  scaled.clock = 1;
+  assert.equal(fraction.next().done, true);
+});
+
 test('engine pause and stopped project timers exclude elapsed wall time', () => {
   const vm = setup();
   vm.advance(1000);

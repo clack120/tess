@@ -1,7 +1,7 @@
 // Compare the same .ent in EntryJS and Tess in Chromium. Each completed run is appended as JSONL.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { loadProject, serveVm } from '@entropy/vm';
 import { serveProject } from '@entropy/player';
 import { chromium } from 'playwright-core';
@@ -33,6 +33,7 @@ const gpuPasses = args.includes('--gpu-passes');
 const noMsaa = args.includes('--diagnostic-no-msaa');
 const hardware = args.includes('--hardware');
 const headed = args.includes('--headed');
+const screenshots = args.includes('--screens');
 const engineFilter = option('--engine', 'both');
 const executablePath = option('--chromium', process.env.CHROMIUM_PATH || undefined);
 if (!file || !Number.isInteger(runs) || runs < 1 || !Number.isFinite(seconds) || seconds <= 0 || !Number.isFinite(warmup) || warmup < 0 || !['both', 'entry', 'tess'].includes(engineFilter) || !Number.isFinite(clickDelay) || clickDelay < 0 || (!click && (clickDelay !== 0 || clickScene)) || ((noRender || noDraw || instrumentRender || noMsaa) && engineFilter !== 'tess') || (noRender && noDraw) || (gpuPasses && !instrumentRender)) {
@@ -53,8 +54,11 @@ if (saved && !saved.endsWith('\n')) {
   console.warn(`Incomplete final record preserved in ${partial}`);
 }
 const existing = saved.split('\n').filter(Boolean).map(line => JSON.parse(line));
-if (existing.some(row => row.sha256 !== hash || row.seconds !== seconds || row.warmup !== warmup || (row.targetSceneHash ?? '') !== targetSceneHash || (row.clickSceneHash ?? '') !== clickSceneHash || JSON.stringify(row.click ?? null) !== JSON.stringify(click) || (row.clickDelay ?? 0) !== clickDelay || !!row.profiled !== profile || !!row.noRender !== noRender || !!row.noDraw !== noDraw || !!row.instrumentRender !== instrumentRender || !!row.gpuPasses !== gpuPasses || !!row.noMsaa !== noMsaa || !!row.hardware !== hardware || !!row.headed !== headed)) throw new Error('Output belongs to a different project or timing configuration; choose another --out.');
-const completed = new Set(existing.filter(benchmarkCompleted).map(row => `${row.engine}:${row.run}`));
+if (existing.some(row => row.sha256 !== hash || row.seconds !== seconds || row.warmup !== warmup || (row.targetSceneHash ?? '') !== targetSceneHash || (row.clickSceneHash ?? '') !== clickSceneHash || JSON.stringify(row.click ?? null) !== JSON.stringify(click) || (row.clickDelay ?? 0) !== clickDelay || !!row.profiled !== profile || !!row.noRender !== noRender || !!row.noDraw !== noDraw || !!row.instrumentRender !== instrumentRender || !!row.gpuPasses !== gpuPasses || !!row.noMsaa !== noMsaa || !!row.hardware !== hardware || !!row.headed !== headed || !!row.screenshots !== screenshots)) throw new Error('Output belongs to a different project or timing configuration; choose another --out.');
+const screenDir = `${output}.screens`;
+if (screenshots) fs.mkdirSync(screenDir, { recursive: true, mode: 0o700 });
+const completed = new Set(existing.filter(row => benchmarkCompleted(row) && (!screenshots ||
+  (typeof row.screenshotFile === 'string' && row.screenshotFile === path.basename(row.screenshotFile) && fs.existsSync(path.join(screenDir, row.screenshotFile))))).map(row => `${row.engine}:${row.run}`));
 const log = row => { fs.appendFileSync(output, JSON.stringify(row) + '\n', { mode: 0o600 }); existing.push(row); console.log(JSON.stringify(row)); };
 const loaded = await loadProject(file);
 const opts = { project: loaded.project, assets: loaded.assets, assetDirs: loaded.assetDirs, name: loaded.name, port: 0, boost: false };
@@ -285,6 +289,14 @@ try {
         cpuProfile = [...totals].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([frame, micros]) => ({ frame, ms: micros / 1000 }));
       }
       const delta = Object.fromEntries(['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration'].map(key => [key, (after[key] ?? 0) - (before[key] ?? 0)]));
+      let screenshotFile;
+      if (screenshots) {
+        phase = 'screenshot';
+        const canvas = page.locator('canvas').filter({ visible: true }).first();
+        const png = await canvas.screenshot({ timeout: 10000 });
+        screenshotFile = `${engine}-${run}-${randomUUID()}.png`;
+        fs.writeFileSync(path.join(screenDir, screenshotFile), png, { mode: 0o600, flag: 'wx' });
+      }
       const sceneName = sample.state.sceneName;
       const sceneId = sample.state.sceneId;
       sample.sceneKnown = typeof sceneId === 'string' && sceneId.length > 0;
@@ -296,10 +308,10 @@ try {
       const failureReasons = benchmarkFailures({ ...sample, engine }, errors, sceneMatches);
       if (benchmarkSceneConflict(existing, engine, run, sample.observedSceneHash)) failureReasons.push('engine_scene_mismatch');
       if (hardware && (!sample.display?.gpu || /swiftshader|llvmpipe|software/i.test(sample.display.gpu))) failureReasons.push('hardware_gpu_unavailable');
-      const row = { ok: failureReasons.length === 0, failureReasons, engine, run, sha256: hash, seconds, warmup, targetSceneHash, clickSceneHash, click, clickDelay, profiled: profile, noRender, noDraw, instrumentRender, gpuPasses, noMsaa, hardware, headed, browserVersion, startupMs, ...sample, cdpSeconds: delta, processCpuSeconds, cpuProfile, rendererStats, pageErrorTypes: errors };
+      const row = { ok: failureReasons.length === 0, failureReasons, engine, run, sha256: hash, seconds, warmup, targetSceneHash, clickSceneHash, click, clickDelay, profiled: profile, noRender, noDraw, instrumentRender, gpuPasses, noMsaa, hardware, headed, screenshots, browserVersion, startupMs, ...sample, cdpSeconds: delta, processCpuSeconds, cpuProfile, rendererStats, screenshotFile, pageErrorTypes: errors };
       if (!row.ok) failed = true;
       log(row);
-    } catch (error) { failed = true; log({ ok: false, engine, run, sha256: hash, seconds, warmup, targetSceneHash, clickSceneHash, click, clickDelay, profiled: profile, noRender, noDraw, instrumentRender, gpuPasses, noMsaa, hardware, headed, browserVersion, failurePhase: phase, errorType: errorType(error), pageErrorTypes: errors }); }
+    } catch (error) { failed = true; log({ ok: false, engine, run, sha256: hash, seconds, warmup, targetSceneHash, clickSceneHash, click, clickDelay, profiled: profile, noRender, noDraw, instrumentRender, gpuPasses, noMsaa, hardware, headed, screenshots, browserVersion, failurePhase: phase, errorType: errorType(error), pageErrorTypes: errors }); }
     finally { await page.close(); }
   }
 } finally { await browser?.close(); for (const server of servers) await server.close(); loaded.cleanup(); }
