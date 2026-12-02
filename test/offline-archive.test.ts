@@ -49,3 +49,15 @@ test('잘린 TAR과 작품 JSON이 없는 파일은 오류를 알린다', async 
   assert.throws(() => projectFromArchive([]), /project.json/);
   assert.throws(() => projectFromArchive([{ name: 'project.json', data: new TextEncoder().encode('{}') }]), /objects/);
 });
+
+test('archive paths reject parent segments after normalization and retain safe dot names', () => {
+  const project = { name: 'temp/project.json', data: new TextEncoder().encode('{"objects":[]}') };
+  const data = new Uint8Array([1]);
+  for (const name of ['..', '../x', 'x/..', 'x/../y', '.\\..\\x', '/x/../y', 'x/../../y', 'x\0y']) {
+    assert.throws(() => projectFromArchive([project, { name, data }]), /올바르지 않은 파일 경로/);
+  }
+  for (const name of ['...', '..x', 'x..', 'x/.../y', 'x/..y', 'x/y..']) {
+    assert.equal(projectFromArchive([project, { name, data }]).files.get(name), data);
+  }
+  assert.throws(() => projectFromArchive([project, { name: './x', data }, { name: '/x', data }]), /중복된 파일 경로/);
+});

@@ -175,6 +175,9 @@ function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'di
   if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && Number.isSafeInteger(result)
       && (op !== 'div' || Number.isInteger(result))) return result;
   if ((op === 'mul' && (a === 0 || b === 0)) || (op === 'div' && a === 0)) return result;
+  // Addition or subtraction of zero preserves the exact decimal value. Keep
+  // this after the integer path, which also handles the signs of zero.
+  if ((op === 'add' && (a === 0 || b === 0)) || (op === 'sub' && b === 0)) return result;
   const [left, leftExp] = decimalParts(a);
   const [right, rightExp] = decimalParts(b);
   if (op === 'mul') return decimalNumber(left * right, leftExp + rightExp);

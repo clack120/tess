@@ -117,7 +117,8 @@ export function projectFromArchive(entries: ArchiveFile[]): { project: Record<st
   const files = new Map<string, Uint8Array>();
   for (const entry of entries) {
     const name = entry.name.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
-    if (name.split('/').includes('..') || name.includes('\0')) throw new Error(`올바르지 않은 파일 경로: ${entry.name}`);
+    // Check complete path segments without allocating an array for every asset.
+    if (name === '..' || name.startsWith('../') || name.endsWith('/..') || name.includes('/../') || name.includes('\0')) throw new Error(`올바르지 않은 파일 경로: ${entry.name}`);
     if (files.has(name)) throw new Error(`중복된 파일 경로: ${name}`);
     files.set(name, entry.data);
   }
