@@ -245,7 +245,7 @@ test('failed, timed out, blocked or disposed cloud connection cannot apply a lat
   stub(t, console, 'error', () => {});
   stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
   const ids = new Map([['a', 'a']]);
-  for (const reason of ['timeout', 'error', 'close', 'offline', 'blocked', 'dispose'] as const) {
+  for (const reason of ['timeout', 'error', 'close', 'namespace-disconnect', 'namespace-error', 'offline', 'blocked', 'dispose'] as const) {
     const cloud = new CloudClient('work', '', [{ id: 'a', value: 0 }], ids, ids, new Map(), reason === 'timeout' ? 30 : 1000);
     const connecting = cloud.connect();
     for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
@@ -254,6 +254,8 @@ test('failed, timed out, blocked or disposed cloud connection cannot apply a lat
     const late = socket.onmessage!;
     if (reason === 'error') socket.onerror!(new Error('failure'));
     if (reason === 'close') socket.onclose!();
+    if (reason === 'namespace-disconnect') socket.onmessage!({ data: '41' });
+    if (reason === 'namespace-error') socket.onmessage!({ data: '44{"message":"rejected"}' });
     if (reason === 'offline') socket.onmessage!({ data: '42' + JSON.stringify(['changeMode', 'offline']) });
     if (reason === 'blocked') socket.onmessage!({ data: '42' + JSON.stringify(['blocked', { reason: 'items' }]) });
     if (reason === 'dispose') cloud.dispose();

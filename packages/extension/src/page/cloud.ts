@@ -190,6 +190,15 @@ export class CloudClient implements VariableStore {
         }
         if (liveHeld.size) gapTimer = setTimeout(() => drainLive(true), 1500);
       };
+      const disconnected = () => {
+        if (this.ws !== socket) return;
+        clearInterval(this.pingTimer);
+        this.clearSequence?.();
+        this.clearSequence = undefined;
+        this.rejectAcknowledgements();
+        this.ws = null;
+        finish(false);
+      };
       void (async () => {
         try {
           const response = await fetch("https://playentry.org/graphql/GET_CLOUD_SERVER_INFO", {
@@ -305,6 +314,14 @@ export class CloudClient implements VariableStore {
                     console.error('Cloud parsing error', e);
                   }
                 }
+              } else if (type === '1' || type === '4') {
+                // Socket.IO can disconnect or reject its namespace without
+                // first closing the underlying Engine.IO WebSocket.
+                // Pending operations cannot receive an acknowledgement then.
+                if (settled) {
+                  socket?.close();
+                  disconnected();
+                } else finish(false);
               } else if (type === '3') {
                 const match = /^43(\d+)(\[.*)$/.exec(msg);
                 if (match) {
@@ -330,14 +347,7 @@ export class CloudClient implements VariableStore {
 
           this.ws.onerror = (e) => { console.error("[CloudClient] Socket error", e); finish(false); };
 
-          this.ws.onclose = () => {
-            clearInterval(this.pingTimer);
-            this.clearSequence?.();
-            this.clearSequence = undefined;
-            this.rejectAcknowledgements();
-            if (this.ws === socket) this.ws = null;
-            finish(false);
-          };
+          this.ws.onclose = disconnected;
         } catch (e) {
           if (!settled && !this.controller.signal.aborted) console.warn("Cloud connect error", e);
           finish(false);

@@ -81,6 +81,20 @@ test('realtime inserts send an anchor, and disconnect rejects pending acknowledg
   await assert.rejects(interrupted, /connection closed/);
 });
 
+for (const packet of ['41', '44{"message":"namespace rejected"}']) {
+  test(`Socket.IO namespace termination ${packet.slice(0, 2)} releases pending operations`, async t => {
+    const { cloud, socket } = await setup(t);
+    const pending = cloud.applyRealtime('a', { type: 'set', value: 12 });
+    socket.onmessage!({ data: packet });
+    await assert.rejects(pending, /connection closed/);
+    assert.equal(socket.readyState, 3);
+    assert.equal((cloud as any).ws, null);
+    await cloud.applyRealtime('a', { type: 'set', value: 14 });
+    assert.equal(cloud.read('a'), 14, 'later edits use the offline cache');
+    assert.equal(socket.sent.length, 1, 'no action is sent to the closed namespace');
+  });
+}
+
 test('VM waits for a realtime variable ACK before continuing the script', async t => {
   const { cloud, socket } = await setup(t);
   const b = (id: string, type: string, params: unknown[] = []) => ({ id, type, params, statements: [] });
