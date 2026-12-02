@@ -52,6 +52,7 @@ bun entropy run examples/all_blocks.etp --entry
 - `bun run entropy-vm run <작품.ent|작품.etp>` 는 Entropy 실행기로 작품을 띄웁니다.
 - [`packages/extension`](./packages/extension/README.md) 은 playentry.org 작품 페이지의 실행기를 Entropy로 바꾸는 브라우저 확장입니다. 작품의 원래 블록을 그대로 실행합니다.
 - `bun run build:offline`으로 만든 `build/entropy-offline.html`은 서버나 인터넷 없이 `.ent` 파일을 실행합니다. 파일을 화면에 놓거나 선택하면 실행되며, 우클릭 메뉴에서 정지·실행·일시정지·디버그를 선택할 수 있습니다. 처음 빌드할 때 엔트리 글꼴을 받아 `build/offline-fonts/`에 보관합니다. 작품에 빠진 그림·소리, 온라인 API와 하드웨어 기능은 사용할 수 없습니다. 공유 변수와 저장 기능은 브라우저의 로컬 저장소를 사용합니다.
+  주소에 `?username=아이디&nickname=별명`을 붙이면 작품의 사용자 아이디와 닉네임 블록에 해당 값이 전달됩니다. 빠진 항목은 게스트 값인 공백 한 칸으로 표시됩니다.
 
 ## EntryJS 배포 변경 확인
 

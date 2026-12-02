@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { makeTar } from '@entropy/compiler';
 import { loadProject, serveVm, Vm } from '@entropy/vm';
@@ -92,6 +93,27 @@ test('.ent loading preserves original blocks, IDs, types, tables, and media', as
   assert.deepEqual(vm.errors, []);
   assert.equal(vm.targetOf('other-original')!.entity.x, 37);
   assert.equal(vm.variables[0]!.value, true);
+});
+
+test('project JSON is decoded only within its TAR entry between unrelated assets', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entropy-load-offset-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'offset.ent');
+  const work = { ...project(), name: '한글 프로젝트 🎵' };
+  const before = Buffer.from('not JSON before the project');
+  const after = Buffer.from('not JSON after the project');
+  fs.writeFileSync(file, zlib.gzipSync(makeTar([
+    { name: 'temp/before.bin', data: before },
+    { name: 'temp/project.json', data: Buffer.from(JSON.stringify(work)) },
+    { name: 'temp/after.bin', data: after },
+  ])));
+  const loaded = await load(t, file);
+  assert.deepEqual(loaded.project, work);
+  for (const [name, bytes] of [['temp/before.bin', before], ['temp/after.bin', after]] as const) {
+    const asset = loaded.assets.find(item => item.target === name);
+    assert.ok(asset);
+    assert.deepEqual(fs.readFileSync(asset.source), bytes);
+  }
 });
 
 test('keeping Entropy source never makes it the execution input', async (t) => {
@@ -199,6 +221,30 @@ test('the run server serves analyzer resources with WASM MIME and rejects paths 
     const outside = await fetch(new URL('vm/khaiii/%2e%2e%2f%2e%2e%2fpackage.json', server.url));
     assert.equal(outside.status, 404);
   } finally { await server.close(); }
+});
+
+test('the run server refreshes a cached module after a same-size edit and deletion', {
+  skip: process.env.GITHUB_ACTIONS === 'true' ? 'HTTP server test can time out on hosted runners' : false,
+}, async (t) => {
+  const { file } = fixture(t);
+  const loaded = await load(t, file);
+  const root = new URL('../packages/vm/src/', import.meta.url);
+  const dir = fs.mkdtempSync(path.join(fileURLToPath(root), '.module-cache-test-'));
+  const moduleFile = path.join(dir, 'module.ts');
+  const server = await serveVm({ ...loaded, port: 0 });
+  try {
+    fs.writeFileSync(moduleFile, 'export const value: number = 1;');
+    const url = new URL(`vm/${path.basename(dir)}/module.ts`, server.url);
+    const first = await (await fetch(url)).text();
+    assert.match(first, /value = 1/);
+    assert.equal(await (await fetch(url)).text(), first);
+    const mtime = fs.statSync(moduleFile).mtime;
+    fs.writeFileSync(moduleFile, 'export const value: number = 2;');
+    fs.utimesSync(moduleFile, mtime, mtime);
+    assert.match(await (await fetch(url)).text(), /value = 2/);
+    fs.unlinkSync(moduleFile);
+    assert.equal((await fetch(url)).status, 404);
+  } finally { await server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('raw .ent block counts use the original object and scene IDs', async (t) => {

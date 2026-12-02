@@ -49,6 +49,37 @@ export async function readArchive(bytes: Uint8Array): Promise<ArchiveFile[]> {
     const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip'));
     tar = new Uint8Array(await new Response(stream).arrayBuffer());
   }
+  return parseTar(tar);
+}
+
+// Read a selected gzip file directly, avoiding an additional full-size copy of
+// the compressed archive. Plain files and browsers without Blob.stream retain
+// the existing byte-array path.
+export async function readArchiveBlob(file: Blob, signal?: AbortSignal): Promise<ArchiveFile[]> {
+  signal?.throwIfAborted();
+  const header = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  signal?.throwIfAborted();
+  if (header[0] === 0x1f && header[1] === 0x8b && typeof file.stream === 'function') {
+    if (typeof DecompressionStream === 'undefined') throw new Error('이 브라우저는 gzip 압축 해제를 지원하지 않습니다. 최신 브라우저를 사용하세요.');
+    let tar: Uint8Array | undefined;
+    try {
+      const stream = file.stream().pipeThrough(new DecompressionStream('gzip'), { signal });
+      tar = new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch {
+      // Some older browsers expose Blob.stream but cannot consume it reliably.
+      // Retry through the original path unless a newer open cancelled this one.
+      signal?.throwIfAborted();
+    }
+    if (tar) { signal?.throwIfAborted(); return parseTar(tar); }
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
+  const entries = await readArchive(bytes);
+  signal?.throwIfAborted();
+  return entries;
+}
+
+function parseTar(tar: Uint8Array): ArchiveFile[] {
   const field = (block: Uint8Array, start: number, length: number) => {
     const slice = block.subarray(start, start + length);
     const zero = slice.indexOf(0);

@@ -249,3 +249,14 @@ end`);
     assert.equal(value(vms[1], 'output'), expected);
   }
 });
+
+test('kernel arithmetic identities preserve decimal values and both operands', () => {
+  for (const expression of ['x + 0', '0 + x', '(x * 1) + 0', '0 + (x * 1)', 'x - 0', '0 - x', 'x * 1', '1 * x', 'x * -1', '-1 * x']) {
+    for (const input of [0, -1, 0.1, -0.1, 1e-21, -1e-21, Number.MAX_SAFE_INTEGER, 1e21]) {
+      const vms = pair(`var output = 0\nfunction calc(x) do\n stop\n return ${expression}\nend\nobject "actor":\n when start do\n  output = calc(${JSON.stringify(String(input))})\n end\nend`);
+      advance(vms);
+    }
+  }
+  const vms = pair(`var output = 0\nvar calls = 0\nfunction zero() do\n calls += 1\n stop\n return 0\nend\nfunction calc(x) do\n stop\n return x + zero()\nend\nobject "actor":\n when start do\n  output = calc(0.1)\n end\nend`);
+  advance(vms); assert.equal(value(vms[1], 'calls'), '1');
+});

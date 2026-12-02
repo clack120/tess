@@ -518,15 +518,26 @@ export function planKernel(
     const a = asNum(leftValue);
     const b = asNum(rightValue);
     const tails = `${tailArgument(leftValue)}, ${tailArgument(rightValue)}`;
+    // For these identities IEEE arithmetic has the same result as Entry's
+    // decimal operation, including infinities and signed zero. Both operands
+    // still run, and list tail reads remain on the ordinary path.
+    const literal = (v: KValue, choices: string[]) => v.kind === 'num' && choices.includes(v.code);
+    const simple = !leftValue.tailCode && !rightValue.tailCode;
     switch (operator) {
       case 'PLUS':
         if (leftValue.kind !== 'num' || rightValue.kind !== 'num') {
           return { code: `plus(${leftValue.code}, ${rightValue.code})`, kind: 'raw' };
         }
+        if (simple && (literal(leftValue, ['0']) || literal(rightValue, ['0'])))
+          return { code: `(${a} + ${b})`, kind: 'num' };
         return { code: `add_num(${a}, ${b}, ${tails})`, kind: 'num' };
       case 'MINUS':
+        if (simple && (literal(leftValue, ['0']) || literal(rightValue, ['0'])))
+          return { code: `(${a} - ${b})`, kind: 'num' };
         return { code: `sub_num(${a}, ${b}, ${tails})`, kind: 'num' };
       case 'MULTI':
+        if (simple && (literal(leftValue, ['1', '-1']) || literal(rightValue, ['1', '-1'])))
+          return { code: `(${a} * ${b})`, kind: 'num' };
         return { code: `mul_num(${a}, ${b}, ${tails})`, kind: 'num' };
       default:
         return { code: `div_num(${a}, ${b})`, kind: 'num' };

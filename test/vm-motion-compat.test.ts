@@ -14,13 +14,14 @@ test('fractional direction and rotation retain Entry mathjs modulo precision', (
   // Values measured using Entry's setDirection and setRotation in Chromium.
   for (const [input, expected] of [[1e-14, 1e-14], [-1e-14, 360],
     [359.99999999999994, 359.99999999999994], [720.123456789, 0.123456789],
-    [1e-61, 1e-61], [1e-62, 0]] as const) {
+    [1e-30, 1e-30], [1e-31, 1e-31], [1e-61, 1e-61], [1e-62, 0]] as const) {
     entity.setDirection(input);
     entity.setRotation(input);
     assert.equal(entity.direction, expected, `direction ${input}`);
     assert.equal(entity.rotation, expected, `rotation ${input}`);
   }
   assert.equal(cast.mod(-5.3295272e-47, -3.8039141e-39), -5.329527220278384e-47);
+  assert.ok(Object.is(cast.mod(-0, 360), 0));
 });
 
 test('movement and fractional direction survive decompilation and recompilation', () => {

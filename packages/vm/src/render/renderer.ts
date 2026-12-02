@@ -137,10 +137,12 @@ interface EntityView {
   decoration: Graphics | null;
   filter: ColorMatrixFilter | null;
   effectFilters: ColorMatrixFilter[];
+  effectValues?: readonly [number, number, number];
   pictureId: string | null;
   // Invalid input keeps the last readable text color.
   colour: Ink | null;
   textVersion?: number;
+  textLayout?: readonly unknown[];
   canvasTextY?: number;
   // Keep strokes and fills just below their source entity.
   brush: PenView | null;
@@ -268,6 +270,10 @@ export class PixiRenderer implements Renderer {
   private readonly sceneLayers = new Map<string, Container>();
   private readonly sceneTargets = new Map<string, Target[]>();
   private readonly views = new Map<Entity, EntityView>();
+  // Immutable raster sources are classified once, and only for a full-stage
+  // background candidate. Null records an unsafe or non-uniform source.
+  private readonly solidSources = new WeakMap<ImageBitmap, number | null>();
+  private solidClear: { sprite: Sprite; color: number; previous: number } | null = null;
   private inspection: { entity: Entity | null; bounds: Graphics; clones: Graphics; rotated: Graphics; highlight: Graphics; all: boolean; at: number;
     rectangles: Float64Array; count: number } | null = null;
   private readonly inspectionRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
@@ -285,6 +291,7 @@ export class PixiRenderer implements Renderer {
   private warmedPixels = 0;
   // Cache SVG markup so resized copies do not fetch it again.
   private readonly svgTexts = new Map<string, string>();
+  private readonly svgTextLoads = new Map<string, Promise<string>>();
   private readonly pictures = new Map<string, Picture>();
   private overlay: Overlay | null = null;
   private quality: number;
@@ -301,7 +308,7 @@ export class PixiRenderer implements Renderer {
   private svgSizes: Array<{ id: string; width: number; height: number }> = [];
   private readonly syncFailed = new WeakSet<Entity>();
   private fontsWait: Promise<void> | null = null;
-  private readonly svgPicks = new Map<string, boolean>();
+  private readonly svgPicks = new Map<string, Map<string, boolean>>();
   // Track the largest drawn scale without shrinking it again.
   private readonly svgScales = new Map<string, number>();
   // Recheck growing vectors once at the end of flush.
@@ -807,6 +814,7 @@ export class PixiRenderer implements Renderer {
   }
 
   reset(): void {
+    this.restoreSolidClear();
     this.redraw = true;
     this.penDirty.clear();
     this.setInspection(null);
@@ -816,6 +824,9 @@ export class PixiRenderer implements Renderer {
         this.dropStamp(stamp);
       }
       view.stamps = [];
+      view.root.filters = [];
+      for (const filter of view.effectFilters ?? []) filter.destroy();
+      view.effectFilters = [];
       view.root.destroy({ children: true, context: true });
     }
     this.views.clear();
@@ -850,6 +861,7 @@ export class PixiRenderer implements Renderer {
     for (const src of this.rasterSources.values()) releaseBaked(src);
     this.rasterSources.clear();
     this.svgTexts.clear();
+    this.svgTextLoads.clear();
     this.svgPicks.clear();
     this.svgSizes = [];
     this.svgScales.clear();
@@ -930,11 +942,15 @@ export class PixiRenderer implements Renderer {
     if (!view) {
       return;
     }
+    if (view.sprite && this.solidClear?.sprite === view.sprite) this.restoreSolidClear();
     for (const stamp of view.stamps) {
       this.dropStamp(stamp);
     }
     view.brush?.root.destroy({ children: true, context: true });
     view.paint?.root.destroy({ children: true, context: true });
+    view.root.filters = [];
+    for (const filter of view.effectFilters ?? []) filter.destroy();
+    view.effectFilters = [];
     view.root.destroy({ children: true, context: true });
     this.views.delete(entity);
   }
@@ -1053,6 +1069,7 @@ export class PixiRenderer implements Renderer {
       for (const drop of release) drop();
       const urls = new Set([...this.pictures.values()].map(picture => picture.fileurl));
       for (const url of this.svgTexts.keys()) if (!urls.has(url)) this.svgTexts.delete(url);
+      for (const url of this.svgTextLoads.keys()) if (!urls.has(url)) this.svgTextLoads.delete(url);
       for (const url of this.svgPicks.keys()) if (!urls.has(url)) this.svgPicks.delete(url);
     }
   }
@@ -1090,13 +1107,18 @@ export class PixiRenderer implements Renderer {
   // Prefer the raster when SVG framing differs or embedded images and text would render differently.
   private async vectorIsBetter(picture: Picture): Promise<boolean> {
     const url = picture.fileurl;
-    const known = this.svgPicks.get(url);
+    // The same SVG may be saved with different costume dimensions.
+    const dimensions = `${picture.dimension.width},${picture.dimension.height}`;
+    const known = this.svgPicks.get(url)?.get(dimensions);
     if (known !== undefined) {
       return known;
     }
     let better = false;
+    let cacheable = false;
     try {
       const svg = await this.svgText(url);
+      // A superseded request may still finish after this URL is reloaded.
+      cacheable = this.svgTexts.get(url) === svg;
       // Scan the whole SVG because image and text tags can appear far beyond the header.
       const size = svgSize(svg.slice(0, SVG_PEEK));
       better =
@@ -1111,7 +1133,11 @@ export class PixiRenderer implements Renderer {
       // Keep the raster copy when the SVG cannot be read.
       if (!this.destroyed) console.warn('[entropy] SVG 원본을 읽지 못해 그림 사본을 씁니다', url, error);
     }
-    if (!this.destroyed) this.svgPicks.set(url, better);
+    if (!this.destroyed && cacheable) {
+      let choices = this.svgPicks.get(url);
+      if (!choices) this.svgPicks.set(url, choices = new Map());
+      choices.set(dimensions, better);
+    }
     return better;
   }
 
@@ -1120,9 +1146,17 @@ export class PixiRenderer implements Renderer {
     if (known !== undefined) {
       return known;
     }
-    const text = await (await fetchAsset(url, this.controller.signal)).text();
-    if (!this.destroyed) this.svgTexts.set(url, text);
-    return text;
+    const pending = this.svgTextLoads.get(url);
+    if (pending) return pending;
+    let job!: Promise<string>;
+    job = (async () => {
+      const text = await (await fetchAsset(url, this.controller.signal)).text();
+      if (!this.destroyed && this.svgTextLoads.get(url) === job) this.svgTexts.set(url, text);
+      return text;
+    })();
+    this.svgTextLoads.set(url, job);
+    try { return await job; }
+    finally { if (this.svgTextLoads.get(url) === job) this.svgTextLoads.delete(url); }
   }
 
   // Retry the original URL if loading the resized SVG copy fails.
@@ -1152,7 +1186,9 @@ export class PixiRenderer implements Renderer {
       // A new runner must wait until an older runner finishes unloading the same URL.
       await unloading.get(url);
       if (this.destroyed) throw new Error('Renderer disposed');
-      const texture = await Assets.load({ src: url, data }) as Texture;
+      // Resized SVG data URLs can be very large. Tell Pixi their format so its
+      // other asset parsers do not repeatedly scan the entire encoded image.
+      const texture = await Assets.load({ src: url, data, ...(url.startsWith('data:image/svg+xml') ? { parser: 'loadSVG' } : {}) }) as Texture;
       if (this.destroyed) throw new Error('Renderer disposed');
       return texture;
     } catch (error) {
@@ -1241,9 +1277,16 @@ export class PixiRenderer implements Renderer {
     if (!this.ready) {
       return;
     }
+    if (this.solidClear && (this.app.renderer.background.alpha !== 1
+      || this.app.renderer.background.color.toNumber() !== this.solidClear.color)) this.redraw = true;
     if (this.videoSprite) { this.videoSprite.texture.source.update(); this.redraw = true; }
     for (const [entity, view] of this.views) {
       if (entity.dirty) {
+        const layer = this.sceneLayers.get(entity.target.sceneId);
+        // Keep hidden views dirty until they become visible: syncing them queues
+        // Pixi work that cannot affect the current framebuffer. Text hit tests
+        // still see dirty and refresh their local geometry on demand.
+        if (layer?.visible === false || (!entity.visible && !view.root.visible)) continue;
         // Filter uniforms can change without a Pixi geometry/transform queue.
         this.redraw = true;
         // Keep an object's last good frame if drawing it fails, and let the rest of the work continue.
@@ -1304,10 +1347,128 @@ export class PixiRenderer implements Renderer {
   private draw(): void {
     // A failed submission must remain pending even if Pixi consumed its queues.
     this.redraw = true;
+    if (this.ready) this.updateSolidClear();
     this.app.renderer.render(this.app.stage);
     this.renderCount++;
     this.noteDrawn(this.app.stage.renderGroup);
     this.redraw = false;
+  }
+
+  private restoreSolidClear(): void {
+    const old = this.solidClear;
+    if (!old) return;
+    old.sprite.renderable = true;
+    const alpha = this.app.renderer.background.alpha;
+    if (this.app.renderer.background.color.toNumber() !== old.color) {
+      old.previous = this.app.renderer.background.color.toNumber();
+    }
+    this.app.renderer.background.color = old.previous;
+    this.app.renderer.background.alpha = alpha;
+    this.solidClear = null;
+  }
+
+  // A full-stage, opaque, single-colour bottom sprite is equivalent to the
+  // WebGL clear colour. All other cases retain the ordinary Sprite path.
+  private updateSolidClear(): void {
+    const renderer = this.app.renderer;
+    const old = this.solidClear;
+    if (old && renderer.background.color.toNumber() !== old.color) {
+      // A host may change the canvas background while this optimization is active.
+      old.previous = renderer.background.color.toNumber();
+      const alpha = renderer.background.alpha;
+      renderer.background.color = old.color;
+      renderer.background.alpha = alpha;
+    }
+    let candidate: { sprite: Sprite; color: number } | null = null;
+    const clean = (container: Container) => container.visible && container.renderable && container.alpha === 1
+      && !container.mask && !container.filters?.length && container.rotation === 0
+      && container.skew.x === 0 && container.skew.y === 0
+      && !container.cullable && !container.sortableChildren
+      && (container.blendMode === 'normal' || container.blendMode === 'inherit')
+      && !container.renderGroup?.isCachedAsTexture;
+    if ('gl' in renderer && renderer.background?.alpha === 1 && !this.videoSprite
+      && this.app.stage.children[0] === this.world && clean(this.app.stage) && clean(this.world)
+      && renderer.screen.width === stage.worldWidth && renderer.screen.height === stage.worldHeight
+      && this.app.stage.position.x === 0 && this.app.stage.position.y === 0
+      && this.app.stage.scale.x === 1 && this.app.stage.scale.y === 1
+      && this.app.stage.pivot.x === 0 && this.app.stage.pivot.y === 0
+      && this.world.position.x === stage.worldWidth / 2 && this.world.position.y === stage.worldHeight / 2
+      && this.world.scale.x === stage.scale && this.world.scale.y === stage.scale
+      && this.world.pivot.x === 0 && this.world.pivot.y === 0) {
+      const layers = this.world.children.filter(child => child.visible);
+      const layer = layers.length === 1 ? layers[0] as Container : null;
+      const root = layer?.children[0] as OwnedContainer | undefined;
+      const entity = root?.__entity;
+      const view = entity && this.views.get(entity);
+      const sprite = view?.sprite;
+      if (layer && clean(layer) && layer.position.x === 0 && layer.position.y === 0
+        && layer.scale.x === 1 && layer.scale.y === 1 && layer.pivot.x === 0 && layer.pivot.y === 0
+        && root && clean(root) && sprite && root.children.length === 1 && root.children[0] === sprite
+        && entity?.visible && entity.picture?.imageType === 'png'
+        && entity.x === 0 && entity.y === 0 && entity.rotation === 0
+        && entity.scaleX === 1 && entity.scaleY === 1
+        && entity.width === stage.width && entity.height === stage.height
+        && entity.regX === stage.halfWidth && entity.regY === stage.halfHeight
+        && root.position.x === 0 && root.position.y === 0 && root.scale.x === 1 && root.scale.y === 1
+        && root.pivot.x === stage.halfWidth && root.pivot.y === stage.halfHeight
+        && sprite.visible && (sprite.renderable || old?.sprite === sprite)
+        && !sprite.cullable
+        && sprite.alpha === 1 && sprite.tint === 0xffffff && (sprite.blendMode === 'normal' || sprite.blendMode === 'inherit')
+        && !sprite.mask && !sprite.filters?.length && sprite.rotation === 0
+        && sprite.skew.x === 0 && sprite.skew.y === 0 && sprite.pivot.x === 0 && sprite.pivot.y === 0
+        && sprite.position.x === 0 && sprite.position.y === 0 && sprite.scale.x > 0 && sprite.scale.y > 0
+        && sprite.anchor.x === 0 && sprite.anchor.y === 0
+        && sprite.width === stage.width && sprite.height === stage.height) {
+        const texture = sprite.texture;
+        const source = texture.source;
+        const image = source.resource;
+        if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap && !texture.dynamic
+          && !texture.trim && texture.rotate === 0
+          && texture.orig.width === image.width && texture.orig.height === image.height
+          && texture.frame.x === 0 && texture.frame.y === 0
+          && texture.frame.width === image.width && texture.frame.height === image.height) {
+          const color = this.solidImageColor(image);
+          if (color !== null) candidate = { sprite, color };
+        }
+      }
+    }
+    if (old?.sprite === candidate?.sprite && old?.color === candidate?.color) return;
+    this.restoreSolidClear();
+    if (candidate) {
+      const previous = renderer.background.color.toNumber();
+      candidate.sprite.renderable = false;
+      renderer.background.color = candidate.color;
+      this.solidClear = { ...candidate, previous };
+    }
+  }
+
+  private solidImageColor(image: ImageBitmap): number | null {
+    const cached = this.solidSources.get(image);
+    if (cached !== undefined) return cached;
+    let color: number | null = null;
+    try {
+      const { width, height } = image;
+      // Avoid allocating a large readback for unusual backgrounds.
+      if (width > 0 && height > 0 && width * height <= 2_000_000) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (context) {
+          context.drawImage(image, 0, 0);
+          const pixels = context.getImageData(0, 0, width, height).data;
+          if (pixels[3] === 255) {
+            const r = pixels[0]!, g = pixels[1]!, b = pixels[2]!;
+            let solid = true;
+            for (let i = 4; i < pixels.length; i += 4) {
+              if (pixels[i] !== r || pixels[i + 1] !== g || pixels[i + 2] !== b || pixels[i + 3] !== 255) { solid = false; break; }
+            }
+            if (solid) color = (r << 16) | (g << 8) | b;
+          }
+        }
+      }
+    } catch { /* Tainted, unavailable, or failed allocations keep the sprite. */ }
+    this.solidSources.set(image, color);
+    return color;
   }
 
   // Report drawing failures once per object to avoid flooding the console.
@@ -1355,7 +1516,12 @@ export class PixiRenderer implements Renderer {
   }
 
   private applyEffects(entity: Entity, view: EntityView): void {
-    const matrices = effectMatrices(entity.effect.brightness, entity.effect.hsv, entity.effect.hue);
+    const { brightness, hsv, hue } = entity.effect;
+    const old = view.effectValues;
+    // Position and costume changes also sync the entity. Retain the existing
+    // Pixi filters when their inputs have not changed.
+    if (old && Object.is(old[0], brightness) && Object.is(old[1], hsv) && Object.is(old[2], hue)) return;
+    const matrices = effectMatrices(brightness, hsv, hue);
     const filters = view.effectFilters;
     while (filters.length > matrices.length) filters.pop()!.destroy();
     while (filters.length < matrices.length) {
@@ -1364,6 +1530,7 @@ export class PixiRenderer implements Renderer {
     for (let i = 0; i < matrices.length; i++) filters[i]!.matrix = matrices[i] as never;
     view.filter = filters[0] ?? null;
     view.root.filters = filters.length ? [...filters] : [];
+    view.effectValues = [brightness, hsv, hue];
   }
 
   // Update entity text bounds because collision and speech-bubble placement read them immediately.
@@ -1374,6 +1541,17 @@ export class PixiRenderer implements Renderer {
     const ink = usableColor(entity.colour);
     view.colour = ink ?? view.colour ?? BLACK;
     const style = this.textStyle(entity, view.colour);
+    // Movement and rotation mark the entity dirty too, but do not change any
+    // local text geometry. Avoid clearing Pixi Graphics for those updates.
+    // The style identity also changes when fonts finish loading.
+    const layout = [style, entity.text, entity.width, entity.height, entity.lineBreak,
+      entity.underLine, entity.strike, entity.bgColor, !!ink, entity.scaleX, entity.scaleY,
+      this.displayScale(), this.options.boost];
+    const previous = view.textLayout;
+    if (previous && layout.every((value, index) => Object.is(value, previous[index]))) {
+      view.textVersion = entity.version;
+      return;
+    }
     if (text.style !== style) text.style = style;
     const align = style.align;
     let content = entity.text;
@@ -1427,6 +1605,7 @@ export class PixiRenderer implements Renderer {
       }
     }
     view.textVersion = entity.version;
+    view.textLayout = layout;
   }
 
   private firstLineMiddle(entity: Entity, view: EntityView, style: TextStyle, canvasLineHeight: number): number {
@@ -1475,7 +1654,7 @@ export class PixiRenderer implements Renderer {
     const view = this.views.get(entity);
     if (!view?.text) return null;
     try {
-      if (entity.dirty && view.textVersion !== entity.version) this.syncTextBox(entity, view);
+      if (entity.dirty) this.syncTextBox(entity, view);
       const point = this.textHitPoint;
       point.x = x;
       point.y = y;
@@ -2018,12 +2197,14 @@ export class PixiRenderer implements Renderer {
         target += own + (front?.stamps.length ?? 0);
         break;
       }
-      default: {
+      case 'BACKWARD': {
         const backIndex = current - own + view.stamps.length;
         const back = this.views.get(children[backIndex]?.__entity as Entity);
         target = back ? current - own - back.stamps.length : 0;
         break;
       }
+      default:
+        return;
     }
     target = Math.max(0, Math.min(max, target));
     if (target !== current) {
@@ -2087,11 +2268,11 @@ export function colorMatrix(brightness: number, hsv: number, hue: number): numbe
       0, 0, 0, 1, 0,
     ]);
   }
-  if (hsv !== 0) {
-    matrix = multiply(matrix, hsvMatrix(hsv));
-  }
   if (hue !== 0) {
-    matrix = multiply(matrix, hueMatrix(((hue % 360) + 360) % 360));
+    matrix = multiply(hueMatrix(((hue % 360) + 360) % 360), matrix);
+  }
+  if (hsv !== 0) {
+    matrix = multiply(hsvMatrix(hsv), matrix);
   }
   return matrix;
 }

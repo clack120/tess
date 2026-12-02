@@ -20,6 +20,7 @@ function setup(t: any, phase: 'init' | 'compile' | 'save' | 'assets') {
     flush() { calls.afterLoad++; }
   }
   const context = vm.createContext({ document: dom.window.document, window: dom.window,
+    entryDeviceEnvironment: () => ({ touch: false, deviceType: 'desktop' }),
     navigator: { userAgent: '', maxTouchPoints: 0 }, AbortController, PixiRenderer: Renderer, setAssetCache() {}, beginAssetBulk() {}, endAssetBulk() {},
     WebAudioEngine: class { retain() {} unlock() {} async preload() {} close() { calls.closed++; } }, EntryTtsEngine: class {}, EntryTranslator: class {},
     EntryExpansionReader: class {},

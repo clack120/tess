@@ -18,14 +18,15 @@ export class WebAudioEngine implements AudioEngine {
   // Entry keeps background music separate from sounds, so volume, speed, and stop affect sounds only.
   private master: GainNode | null = null;
   private readonly buffers = new Map<string, AudioBuffer>();
-  private readonly loading = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly loading = new Map<string, { promise: Promise<AudioBuffer | null>; controller: AbortController; cache: boolean }>();
+  private preloadGeneration = 0;
   private readonly playing = new Set<Playing>();
   private bgm: Playing | null = null;
   private volume = 1;
   private speed = 1;
   private paused = false;
   // Track pending loads so stops and scene changes also cancel sounds that have not started.
-  private readonly pending = new Set<{ entityId: string; bgm: boolean; live: boolean; tracked: boolean }>();
+  private readonly pending = new Set<{ entityId: string; bgm: boolean; live: boolean; tracked: boolean; url: string }>();
 
   constructor(readBuffer?: (sound: Sound) => AudioBuffer | undefined, context?: AudioContext) {
     this.readBuffer = readBuffer;
@@ -68,10 +69,11 @@ export class WebAudioEngine implements AudioEngine {
   // Limit parallel sound loads so they do not starve costume downloads.
   async preload(sounds: Sound[], limit = 6, onLoaded?: (ok: boolean) => void): Promise<void> {
     const signal = this.controller.signal;
+    const generation = this.preloadGeneration;
     let next = 0;
     const yieldToPage = loadYield();
     const runners = new Array(Math.min(limit, sounds.length)).fill(0).map(async () => {
-      while (!signal.aborted && next < sounds.length) {
+      while (!signal.aborted && generation === this.preloadGeneration && next < sounds.length) {
         const sound = sounds[next];
         next += 1;
         if (sound) {
@@ -81,6 +83,7 @@ export class WebAudioEngine implements AudioEngine {
             continue;
           }
           const loaded = await this.buffer(sound);
+          if (signal.aborted || generation !== this.preloadGeneration) break;
           onLoaded?.(loaded !== null);
           const pause = yieldToPage();
           if (pause) await pause;
@@ -91,9 +94,21 @@ export class WebAudioEngine implements AudioEngine {
   }
 
   retain(sounds: Sound[]): void {
+    this.preloadGeneration += 1;
     const urls = new Set(sounds.filter(sound => sound.duration).map(sound => sound.fileurl));
     for (const url of this.buffers.keys()) {
       if (!urls.has(url)) this.buffers.delete(url);
+    }
+    // A previous project can still have sound fetches or decodes in flight.
+    // Keep shared URLs, but cancel removed ones so they cannot repopulate the cache.
+    // Untracked sounds and BGM may legitimately outlive a project stop.
+    const pendingUrls = new Set([...this.pending].filter(item => item.live).map(item => item.url));
+    for (const [url, loading] of this.loading) {
+      loading.cache = urls.has(url);
+      if (!loading.cache && !pendingUrls.has(url)) {
+        this.loading.delete(url);
+        loading.controller.abort();
+      }
     }
   }
 
@@ -105,7 +120,7 @@ export class WebAudioEngine implements AudioEngine {
     }
     const inFlight = this.loading.get(url);
     if (inFlight) {
-      return inFlight;
+      return inFlight.promise;
     }
     let shared: AudioBuffer | undefined;
     try { shared = this.readBuffer?.(sound); } catch {} // Hosts may replace their sound queue during navigation.
@@ -116,25 +131,34 @@ export class WebAudioEngine implements AudioEngine {
     }
     const context = this.ensure();
     if (!context) return Promise.resolve(null);
-    // close() swaps the controller, so keep the signal this load was started with.
-    const signal = this.controller.signal;
+    // Link this request to close(), while letting retain() cancel removed URLs.
+    const parent = this.controller.signal;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    parent.addEventListener('abort', cancel, { once: true });
+    const signal = controller.signal;
+    let loading!: { promise: Promise<AudioBuffer | null>; controller: AbortController; cache: boolean };
     const job = (async () => {
       try {
         const response = await fetchAsset(url, signal);
+        signal.throwIfAborted();
         const bytes = await response.arrayBuffer();
+        signal.throwIfAborted();
         const decoded = await context.decodeAudioData(bytes);
-        if (this.context !== context) return null;
-        this.buffers.set(url, decoded);
+        if (signal.aborted || this.context !== context) return null;
+        if (loading.cache) this.buffers.set(url, decoded);
         return decoded;
       } catch (error) {
         if (!signal.aborted) console.warn('[entropy] 소리를 불러오지 못했습니다', sound.name, url, error);
         return null;
       }
     })().finally(() => {
-      // A finished old load must not remove a newer request after close.
-      if (this.loading.get(url) === job) this.loading.delete(url);
+      parent.removeEventListener('abort', cancel);
+      // A finished old load must not remove a newer request for the same URL.
+      if (this.loading.get(url)?.promise === job) this.loading.delete(url);
     });
-    this.loading.set(url, job);
+    loading = { promise: job, controller, cache: true };
+    this.loading.set(url, loading);
     return job;
   }
 
@@ -148,7 +172,7 @@ export class WebAudioEngine implements AudioEngine {
     const volume = this.volume;
     const speed = this.speed;
     if (!buffer) {
-      const ticket = this.ticket(entityId, false, tracked);
+      const ticket = this.ticket(entityId, false, tracked, sound.fileurl);
       let entry: Playing | undefined;
       void this.buffer(sound).then((loaded) => {
         if (this.claim(ticket) && loaded) {
@@ -172,7 +196,7 @@ export class WebAudioEngine implements AudioEngine {
     if (!this.ensure(true)) return;
     const buffer = this.buffers.get(sound.fileurl);
     if (!buffer) {
-      const ticket = this.ticket('', true);
+      const ticket = this.ticket('', true, true, sound.fileurl);
       void this.buffer(sound).then((loaded) => {
         if (this.claim(ticket) && loaded) {
           this.start(loaded, '', 0, undefined, true);
@@ -183,13 +207,13 @@ export class WebAudioEngine implements AudioEngine {
     this.start(buffer, '', 0, undefined, true);
   }
 
-  private ticket(entityId: string, bgm: boolean, tracked = true) {
-    const item = { entityId, bgm, live: true, tracked };
+  private ticket(entityId: string, bgm: boolean, tracked: boolean, url: string) {
+    const item = { entityId, bgm, live: true, tracked, url };
     this.pending.add(item);
     return item;
   }
 
-  private claim(item: { entityId: string; bgm: boolean; live: boolean; tracked: boolean }): boolean {
+  private claim(item: { entityId: string; bgm: boolean; live: boolean; tracked: boolean; url: string }): boolean {
     this.pending.delete(item);
     return item.live;
   }
@@ -455,10 +479,11 @@ export class EntryTtsEngine implements SpeechEngine {
   }
 
   async speak(text: string, voice: VoiceProps): Promise<void> {
-    const message = String(text ?? '').trim();
-    if (!message || message.length > TTS_MAX_CHARS) {
+    const original = String(text ?? '');
+    if (!original || original.length > TTS_MAX_CHARS) {
       return;
     }
+    const message = original.trim();
     const Ctor = (globalThis as { Audio?: typeof Audio }).Audio;
     if (Ctor && (await this.play(new Ctor(this.address(message, voice)), voice))) {
       return;

@@ -548,10 +548,29 @@ function compileEntryValue(node: CallNode, ctx: Context): EntryBlock | null {
   const [type, input, field, option] = node.arguments;
   const invalid = (at: Node, message: string) => ctx.error(at, message, { code: 'invalid-entry-value' });
   if (type?.type !== 'String') return invalid(node, 'entry_value() 의 첫 번째 인자는 엔트리 블록 이름이어야 합니다.');
-  if (node.arguments.length > (type.value === 'calc_values_from_table' || type.value === 'set_func_variable' ? 4 : 3)) {
+  if (node.arguments.length > (type.value === 'calc_values_from_table' || type.value === 'set_func_variable' || type.value === 'get_translated_string' ? 4 : 3)) {
     return invalid(node, 'entry_value() 의 인자 수가 너무 많습니다.');
   }
   switch (type.value) {
+    case 'get_translated_string': {
+      if (!input || !field || !option) return invalid(node, '번역 문장과 두 언어 선택값을 지정하세요.');
+      const value = compileValue(input, ctx);
+      if (!value) return null;
+      const savedField = (choice: Expr): EntryParam | undefined => {
+        if (choice.type === 'String' || choice.type === 'Boolean' || choice.type === 'Number') return choice.value;
+        if (choice.type === 'Unary' && choice.operator === '-' && choice.argument.type === 'Number') return -choice.argument.value;
+        if (choice.type === 'Call' && choice.callee === 'entry_field') {
+          if (choice.arguments.length === 0) return null;
+          if (choice.arguments.length === 1) return compileValue(choice.arguments[0], ctx) ?? undefined;
+        }
+        invalid(choice, '언어 선택값은 리터럴 또는 entry_field() 여야 합니다.');
+        return undefined;
+      };
+      const source = savedField(field), target = savedField(option);
+      if (source === undefined || target === undefined) return null;
+      ctx.aiUtilizeBlocks.add('translate');
+      return ctx.block(type.value, [source, value, target]);
+    }
     case 'get_date': {
       if (!input) return ctx.block(type.value, [null, null, null]);
       if (input.type === 'String' || input.type === 'Boolean' || input.type === 'Number') {

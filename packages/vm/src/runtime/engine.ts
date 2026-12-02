@@ -43,6 +43,12 @@ import { ClusterLearning } from './cluster-learning.ts';
 import { NumberLearning } from './number-learning.ts';
 import { DecisionTreeLearning } from './decision-tree-learning.ts';
 
+// Dispatch caching is safe only while the normal Array and Target iteration methods remain intact.
+const ARRAY_ITERATOR = Array.prototype[Symbol.iterator];
+const ARRAY_FILTER = Array.prototype.filter;
+const ARRAY_INCLUDES = Array.prototype.includes;
+const TARGET_FOR_EACH = Target.prototype.forEachEntity;
+
 // Entry floors the interval in milliseconds, so actual tick cadence can exceed the nominal rate.
 export const DEFAULT_FPS = 64;
 export const MAX_CLONES = 360;
@@ -138,7 +144,8 @@ function sameItems<T>(left: T[], right: T[], equal: (a: T, b: T) => boolean): bo
 
 function sameCompileInput(left: CompileInput, right: CompileInput): boolean {
   return left.clusterTraining === right.clusterTraining && left.numberTraining === right.numberTraining
-    && left.decisionTreeTraining === right.decisionTreeTraining && sameItems(left.objects, right.objects,
+    && left.decisionTreeTraining === right.decisionTreeTraining && left.regressionTraining === right.regressionTraining && left.logisticTraining === right.logisticTraining
+    && left.svmTraining === right.svmTraining && sameItems(left.objects, right.objects,
     (a, b) => a.id === b.id && a.scene === b.scene && a.script === b.script)
     && sameItems(left.variables, right.variables,
       (a, b) => a.id === b.id && a.variableType === b.variableType && a.sharedList === b.sharedList)
@@ -180,6 +187,8 @@ export interface VmOptions {
   videoInput?: VideoInput | null;
   imageLearning?: ImageLearningHost | null;
   textAnalyzer?: () => Promise<MorphAnalyzer>;
+  modelFetcher?: typeof fetch;
+  preloadLearning?: boolean;
   liveEditing?: boolean;
   renderer?: Renderer | null;
   audio?: AudioEngine | null;
@@ -221,10 +230,20 @@ export interface ImageLearningHost {
 
 export interface RegressionLearningHost {
   readonly accuracy: unknown;
+  isTrained?(): boolean;
+  train?(tables: Table[]): Promise<void>;
+  reset?(): void;
   predict(values: number[]): Promise<number>;
 }
-export interface LogisticLearningHost { result: Record<string, unknown> | undefined; predict(values: number[]): Promise<Array<{ className: unknown; probability: number }>> }
-export interface SvmLearningHost { result: Record<string, unknown> | undefined; predict(values: number[]): Promise<unknown> }
+export interface LogisticLearningHost { result: Record<string, unknown> | undefined; predict(values: number[]): Promise<Array<{ className: unknown; probability: number }>>; train?(tables: Table[]): Promise<void>; setOption?(name: unknown, value: unknown): void; isTrained?(): boolean; reset?(): void }
+export interface SvmLearningHost {
+  result: Record<string, unknown> | undefined;
+  predict(values: number[]): Promise<unknown>;
+  train?(tables: Table[]): Promise<void>;
+  setOption?(name: unknown, value: unknown): void;
+  isTrained?(): boolean;
+  reset?(): void;
+}
 
 export interface VideoInput {
   initialize?(): Promise<void>;
@@ -283,6 +302,8 @@ export class Vm implements Project {
   decisionTreeLearning: DecisionTreeLearning | null = null;
   svmLearning: SvmLearningHost | null = null;
   private textAnalyzer?: () => Promise<MorphAnalyzer>;
+  private modelFetcher?: typeof fetch;
+  private readonly preloadLearning: boolean;
   readonly liveCode: LiveCode | null;
   scenes: Scene[] = [];
   targets: Target[] = [];
@@ -367,6 +388,12 @@ export class Vm implements Project {
 
   // Deliver ordinary messages after the current frame.
   private pendingMessages: string[] = [];
+  // Only shared while a batch of ordinary messages is synchronously delivered.
+  private messageBatchCandidates: Map<Target, { source: CompiledScript[]; length: number; scripts: CompiledScript[] }> | null = null;
+  private readonly generatedScriptArrays = new WeakSet<CompiledScript[]>();
+  private readonly generatedScripts = new WeakSet<CompiledScript>();
+  private readonly generatedTargets = new WeakSet<Target>();
+  private readonly generatedFilters = new WeakSet<string[]>();
   private timeouts: Array<{ at: number; callback: () => void }> = [];
 
   private scripts: CompiledScript[] = [];
@@ -403,6 +430,8 @@ export class Vm implements Project {
     this.videoInput = options.videoInput ?? null;
     this.imageLearning = options.imageLearning ?? null;
     this.textAnalyzer = options.textAnalyzer;
+    this.modelFetcher = options.modelFetcher;
+    this.preloadLearning = options.preloadLearning !== false;
     this.liveCode = options.liveEditing ? new LiveCode() : null;
     this.renderer = options.renderer ?? null;
     this.audio = options.audio ?? null;
@@ -469,8 +498,12 @@ export class Vm implements Project {
     this.learningActive = !!project.learning && project.learning.isActive !== false;
     this.learningHasModelPath = !!project.learning?.url || !!project.learning?._entropyModelUrl;
     this.textLearning = project.learning && this.textAnalyzer ? new TextLearning(project.learning, this.textAnalyzer) : null;
-    this.numberLearning = project.learning?.type === 'number' && project.learning.isActive !== false ? new NumberLearning(project.learning) : null;
-    this.decisionTreeLearning = project.learning?.type === 'decisionTree' && project.learning.isActive !== false ? new DecisionTreeLearning(project.learning) : null;
+    this.numberLearning = project.learning?.type === 'number' && project.learning.isActive !== false ? new NumberLearning(project.learning, this.modelFetcher) : null;
+    this.decisionTreeLearning = project.learning?.type === 'decisionTree' && project.learning.isActive !== false ? new DecisionTreeLearning(project.learning, this.modelFetcher) : null;
+    if (this.preloadLearning && this.learningHasModelPath) {
+      this.numberLearning?.preload();
+      this.decisionTreeLearning?.preload();
+    }
     this.lastError = null;
     this.masks.clear();
     // Match Entry's project speed fallback and use it for timed blocks.
@@ -531,6 +564,7 @@ export class Vm implements Project {
         String(raw.rotateMethod ?? 'free'),
       );
       target.index = index;
+      this.generatedTargets.add(target);
       const sprite = (raw.sprite as { pictures?: Picture[]; sounds?: Sound[] }) ?? {};
       target.pictures = (sprite.pictures ?? []).map((picture) => ({
         id: picture.id,
@@ -591,7 +625,8 @@ export class Vm implements Project {
     entity.visible = m.visible !== false;
     entity.effect = initialEffects();
     if (target.objectType === 'textBox') {
-      entity.text = String(raw.text ?? m.text ?? '');
+      // Entry uses the saved entity text first, then the object text or name.
+      entity.text = String(m.text || raw.text || target.name);
       entity.colour = String(m.colour ?? '#000000');
       entity.bgColor = String(m.bgColor ?? 'transparent');
       entity.textAlign = Number(m.textAlign ?? 0);
@@ -643,7 +678,8 @@ export class Vm implements Project {
       yield;
     }
     const input: CompileInput = { liveEditing: this.liveCode !== null, clusterTraining: this.clusterLearning !== null, numberTraining: this.numberLearning !== null,
-      decisionTreeTraining: this.decisionTreeLearning !== null, objects, functions,
+      decisionTreeTraining: this.decisionTreeLearning !== null, svmTraining: this.learningType === 'svm' && this.learningActive,
+      regressionTraining: this.learningType === 'regression' && this.learningActive, logisticTraining: this.learningType === 'logisticRegression' && this.learningActive, objects, functions,
       variables: this.variables.map(variable => ({ id: variable.id, sharedList: variable.isList && !variable.objectId })),
       scenes: this.scenes, messages: this.messages, tables: this.tables };
     this.objectScripts = nextObjectScripts;
@@ -682,8 +718,13 @@ export class Vm implements Project {
       blockId: plan.blockId,
       body: built.scripts[plan.index]!,
     }));
+    for (const script of this.scripts) {
+      this.generatedScripts.add(script);
+      if (script.filterValues) this.generatedFilters.add(script.filterValues);
+    }
     for (const target of this.targets) {
       target.scripts = [];
+      this.generatedScriptArrays.add(target.scripts);
     }
     program.plans.forEach((plan, index) => {
       this.targets[plan.targetIndex]?.scripts.push(this.scripts[index]!);
@@ -836,7 +877,10 @@ export class Vm implements Project {
         if (kept && (this.liveCode ? kept.event === plan.event && kept.filter === plan.filter && JSON.stringify(kept.filterValues) === JSON.stringify(plan.filterValues)
           : !functionsChanged && before!.get(plan.blockId) === after!.get(plan.blockId))) return kept;
         changed.add(plan.blockId);
-        return { event: plan.event, filter: plan.filter, filterValues: plan.filterValues, blockId: plan.blockId, body: built.scripts[plan.index]! };
+        const compiled = { event: plan.event, filter: plan.filter, filterValues: plan.filterValues, blockId: plan.blockId, body: built.scripts[plan.index]! };
+        this.generatedScripts.add(compiled);
+        if (compiled.filterValues) this.generatedFilters.add(compiled.filterValues);
+        return compiled;
       });
       const next = new Map(scripts.map(script => [script.blockId, script]));
       const restartedEntities = new Map<CompiledScript, Set<Entity>>();
@@ -865,6 +909,7 @@ export class Vm implements Project {
       }
       target.threads = target.threads.filter(thread => !thread.done);
       target.scripts = scripts;
+      this.generatedScriptArrays.add(scripts);
       if (!this.liveCode && target.sceneId === this.currentSceneId && this.state !== 'stop') {
         for (const script of scripts) {
           if (script.event === 'start' && changed.has(script.blockId)) {
@@ -965,6 +1010,9 @@ export class Vm implements Project {
       clusterTraining: project.learning?.type === 'cluster' && project.learning.isActive !== false,
       numberTraining: project.learning?.type === 'number' && project.learning.isActive !== false,
       decisionTreeTraining: project.learning?.type === 'decisionTree' && project.learning.isActive !== false,
+      regressionTraining: project.learning?.type === 'regression' && project.learning.isActive !== false,
+      logisticTraining: project.learning?.type === 'logisticRegression' && project.learning.isActive !== false,
+      svmTraining: project.learning?.type === 'svm' && project.learning.isActive !== false,
       objects: project.objects.map((raw) => ({
         id: String(raw.id),
         scene: String(raw.scene ?? this.targetOf(String(raw.id))?.sceneId ?? this.currentSceneId),
@@ -1164,6 +1212,9 @@ export class Vm implements Project {
     this.clusterLearning?.reset();
     this.numberLearning?.reset();
     this.decisionTreeLearning?.reset();
+    this.svmLearning?.reset?.();
+    this.regressionLearning?.reset?.();
+    this.logisticLearning?.reset?.();
     this.state = 'stop';
     this.imageLearning?.stop();
     this.pendingMessages = [];
@@ -1352,7 +1403,11 @@ export class Vm implements Project {
       for (let j = 0; j < threads.length; j += 1) {
         const thread = threads[j]!;
         if (thread.done) {
-          threads.splice(j, 1);
+          // Many receivers can finish together. Remove a consecutive run in
+          // one splice while retaining the live array and executor order.
+          let end = j + 1;
+          while (end < threads.length && threads[end]!.done) end += 1;
+          threads.splice(j, end - j);
           j -= 1;
           continue;
         }
@@ -1531,8 +1586,70 @@ export class Vm implements Project {
       if (target.sceneId !== this.currentSceneId) {
         continue;
       }
+      let candidates: CompiledScript[] | undefined;
+      if (event === 'when_message_cast' && this.messageBatchCandidates) {
+        const field = this.generatedTargets.has(target) && Object.getPrototypeOf(target) === Target.prototype
+          ? Object.getOwnPropertyDescriptor(target, 'scripts') : undefined;
+        const scripts = field && 'value' in field ? field.value as CompiledScript[] : undefined;
+        let cached = this.messageBatchCandidates.get(target);
+        if (!scripts || !this.generatedScriptArrays.has(scripts) || Object.getPrototypeOf(scripts) !== Array.prototype ||
+            Object.hasOwn(scripts, Symbol.iterator) || Object.hasOwn(scripts, 'filter') ||
+            Object.hasOwn(target, 'forEachEntity') || Object.getOwnPropertyDescriptor(Target.prototype, 'forEachEntity')?.value !== TARGET_FOR_EACH ||
+            Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator)?.value !== ARRAY_ITERATOR ||
+            Object.getOwnPropertyDescriptor(Array.prototype, 'filter')?.value !== ARRAY_FILTER) {
+          this.messageBatchCandidates = null;
+        } else {
+          if (!cached || cached.source !== scripts || cached.length !== scripts.length) {
+            const matching: CompiledScript[] = [];
+            let safe = true;
+            for (let index = 0; index < scripts.length; index++) {
+              const slot = Object.getOwnPropertyDescriptor(scripts, index);
+              if (!slot || !('value' in slot) || !this.generatedScripts.has(slot.value)) { safe = false; break; }
+              const script = slot.value as CompiledScript;
+              const eventField = Object.getOwnPropertyDescriptor(script, 'event');
+              if (Object.getPrototypeOf(script) !== Object.prototype || !eventField || !('value' in eventField)) { safe = false; break; }
+              if (eventField.value !== event) continue;
+              const body = Object.getOwnPropertyDescriptor(script, 'body');
+              const filter = Object.getOwnPropertyDescriptor(script, 'filter');
+              const values = Object.getOwnPropertyDescriptor(script, 'filterValues');
+              // Thread construction calls body immediately. Only generated
+              // generator bodies are known not to change scripts synchronously.
+              if (!body || !('value' in body) || !this.traces.has(body.value) ||
+                  !filter || !('value' in filter) || !values || !('value' in values)) { safe = false; break; }
+              const list = values.value;
+              if (list && (!this.generatedFilters.has(list) || Object.getPrototypeOf(list) !== Array.prototype ||
+                  Object.hasOwn(list, 'includes') || Object.getOwnPropertyDescriptor(Array.prototype, 'includes')?.value !== ARRAY_INCLUDES || Array.from({ length: list.length }, (_, i) => Object.getOwnPropertyDescriptor(list, i))
+                    .some(value => !value || !('value' in value)))) { safe = false; break; }
+              matching.push(script);
+            }
+            if (safe) {
+              cached = { source: scripts, length: scripts.length, scripts: matching };
+              this.messageBatchCandidates.set(target, cached);
+            } else {
+              // Custom dispatch can mutate any target. Drop every candidate set.
+              this.messageBatchCandidates = null;
+              cached = undefined;
+            }
+          }
+          candidates = cached?.scripts;
+        }
+      }
+      // Every clone shares its target's scripts. Resolve the event once rather
+      // than rescanning all of them for every clone.
+      if (target.clones.length) {
+        const matching = (candidates ?? target.scripts).filter(script => this.matchesEvent(script, event, filter));
+        if (!matching.length) continue;
+        target.forEachEntity((entity) => {
+          for (const script of matching) {
+            const thread = new Thread(target, entity, script);
+            target.threads.push(thread);
+            started.push(thread);
+          }
+        });
+        continue;
+      }
       target.forEachEntity((entity) => {
-        started.push(...this.startScripts(target, entity, event, filter));
+        started.push(...this.startScripts(target, entity, event, filter, candidates));
       });
     }
     return started;
@@ -1550,8 +1667,16 @@ export class Vm implements Project {
     }
     const queued = this.pendingMessages;
     this.pendingMessages = [];
-    for (const id of queued) {
-      this.fireEvent('when_message_cast', id);
+    // Starting receivers only creates threads; it does not run their scripts.
+    // A batch can therefore share event candidates without retaining stale data
+    // across ticks or live edits. An overridden fireEvent may change scripts
+    // during delivery, so keep its original behavior.
+    const previous = this.messageBatchCandidates;
+    if (queued.length >= 4 && this.fireEvent === Vm.prototype.fireEvent) this.messageBatchCandidates = new Map();
+    try {
+      for (const id of queued) this.fireEvent('when_message_cast', id);
+    } finally {
+      this.messageBatchCandidates = previous;
     }
   }
 
@@ -1562,20 +1687,20 @@ export class Vm implements Project {
     return this.startScripts(entity.target, entity, event, filter);
   }
 
-  private startScripts(target: Target, entity: Entity, event: string, filter?: string): Thread[] {
+  private startScripts(target: Target, entity: Entity, event: string, filter?: string, scripts = target.scripts): Thread[] {
     const started: Thread[] = [];
-    for (const script of target.scripts) {
-      if (script.event !== event) {
-        continue;
-      }
-      if (filter !== undefined && (script.filterValues ? !script.filterValues.includes(filter) : script.filter !== null && script.filter !== filter)) {
-        continue;
-      }
+    for (const script of scripts) {
+      if (!this.matchesEvent(script, event, filter)) continue;
       const thread = new Thread(target, entity, script);
       target.threads.push(thread);
       started.push(thread);
     }
     return started;
+  }
+
+  private matchesEvent(script: CompiledScript, event: string, filter?: string): boolean {
+    return script.event === event && (filter === undefined || (script.filterValues
+      ? script.filterValues.includes(filter) : script.filter === null || script.filter === filter));
   }
 
   // Mark stopped threads instead of splicing them, or later threads can miss the current frame.

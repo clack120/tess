@@ -25,6 +25,10 @@
     "khaiii": "0.0.2",
     "libsvm-js": "0.2.1",
     "ml-cart": "2.1.1",
-    "pixi.js": "^8.23.0"
+    "pixi.js": "^8.23.0",
+    "ua-parser-js": "1.0.41"
+  },
+  "devDependencies": {
+    "@types/ua-parser-js": "0.7.39"
   }
 }

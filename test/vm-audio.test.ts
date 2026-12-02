@@ -506,11 +506,14 @@ test('TTS sentences pass every query key through, as entry does', async () => {
   assert.equal(url.pathname, '/api/expansionBlock/tts/read.mp3');
 });
 
-test('빈 문장과 2500 자를 넘는 문장은 읽지 않는다', async () => {
+test('읽어주기는 원문의 길이를 검사한 뒤 공백을 제거한다', async () => {
   const { engine, made, spoken } = loadTts('end');
+  await engine.speak('', VOICE);
   await engine.speak('   ', VOICE);
   await engine.speak('가'.repeat(2501), VOICE);
-  assert.equal(made.length, 0);
+  await engine.speak(' '.repeat(2501) + '가', VOICE);
+  assert.equal(made.length, 1);
+  assert.equal(new URL(made[0]!.src).searchParams.get('text'), '');
   assert.deepEqual(spoken, []);
 });
 

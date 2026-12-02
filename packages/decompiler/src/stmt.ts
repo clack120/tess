@@ -418,7 +418,7 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     case "set_visible_answer":
       return [`${at(0) === "SHOW" ? "show" : "hide"} answer`];
     case "set_visible_speech_to_text":
-      return [`${at(0) === "SHOW" ? "show" : "hide"} voice_text`];
+      return [`${(at(0) ?? "SHOW") === "SHOW" ? "show" : "hide"} voice_text`];
     case "change_to_next_shape":
       return [at(0) === "prev" ? "prev costume" : "next costume"];
     case "change_to_some_shape":
@@ -431,17 +431,13 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       return ["flip x"]; // Entry's flip_x flips vertically and flip_y horizontally.
     case "flip_x":
       return ["flip y"];
-    case "change_object_index":
-      return [
-        (
-          {
-            FRONT: "order first",
-            FORWARD: "order front",
-            BACKWARD: "order back",
-            BACK: "order last",
-          } as Record<string, string>
-        )[at(0)]!,
-      ];
+    case "change_object_index": {
+      const options: Record<string, string> = {
+        FRONT: "order first", FORWARD: "order front", BACKWARD: "order back", BACK: "order last",
+      };
+      const option = at(0) ?? "FRONT";
+      return [Object.hasOwn(options, option) ? options[option]! : `entry_layer(${entropyLiteral(option)})`];
+    }
     case "reset_scale_size":
       return ["reset size"];
     case "set_scale_size":
@@ -499,9 +495,10 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     case "text_change_bg_color":
       return [`bg_color = ${colorExpr(at(0), ctx)}`];
     case "text_change_effect": {
-      const name = REVERSE_TEXT_EFFECT[at(0)];
+      const effect = at(0) ?? "strike";
+      const name = Object.hasOwn(REVERSE_TEXT_EFFECT, effect) ? REVERSE_TEXT_EFFECT[effect] : undefined;
       return name
-        ? [`${name} = ${at(1) === "on" ? "true" : "false"}`]
+        ? [`${name} = ${(at(1) ?? "on") === "on" ? "true" : "false"}`]
         : unsupported(ctx, block);
     }
 
@@ -533,13 +530,13 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       return [`draw_alpha += ${e(0)}`];
 
     case "choose_project_timer_action": {
-      const action = (
-        {
-          START: "start timer",
-          STOP: "stop timer",
-          RESET: "reset timer",
-        } as Record<string, string>
-      )[at(1)];
+      const actions: Record<string, string> = {
+        START: "start timer",
+        STOP: "stop timer",
+        RESET: "reset timer",
+      };
+      const option = at(1) ?? "START";
+      const action = typeof option === "string" && Object.hasOwn(actions, option) ? actions[option] : undefined;
       return action ? [action] : unsupported(ctx, block);
     }
 
@@ -586,9 +583,10 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       return [`read ${e(0)} and wait`];
     case "set_tts_property": {
       // Keep TTS speed and pitch codes because their aliases have opposite directions.
+      const speaker = at(0) ?? "kyuri";
       return [
-        `tts voice ${entropyString(REVERSE_TTS_SPEAKER[at(0)] ?? at(0))} ` +
-          `speed ${entropyString(String(at(1)))} pitch ${entropyString(String(at(2)))}`,
+        `tts voice ${entropyString(REVERSE_TTS_SPEAKER[speaker] ?? speaker)} ` +
+          `speed ${entropyString(String(at(1) ?? "0"))} pitch ${entropyString(String(at(2) ?? "0"))}`,
       ];
     }
 
@@ -640,14 +638,24 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     case "ask_and_wait":
       return [`ask ${e(0)}`];
     case "speech_to_text_convert":
-      return ['Kor', 'Eng', 'Jpn'].includes(String(at(0))) ? [`voice_record(${entropyString(String(at(0)))})`] : unsupported(ctx, block);
+      return ['Kor', 'Eng', 'Jpn'].includes(String(at(0) ?? 'Kor')) ? [`voice_record(${entropyString(String(at(0) ?? 'Kor'))})`] : unsupported(ctx, block);
     case "timed_speech_to_text_convert":
-      return ['Kor', 'Eng', 'Jpn'].includes(String(at(1))) ? [`voice_record(${entropyString(String(at(1)))}, ${e(0)})`] : unsupported(ctx, block);
+      return ['Kor', 'Eng', 'Jpn'].includes(String(at(1) ?? 'Kor')) ? [`voice_record(${entropyString(String(at(1) ?? 'Kor'))}, ${e(0)})`] : unsupported(ctx, block);
     case "insert_text_block_for_test":
       return [`ai_predict(${e(0)})`];
     case "set_cluster_option_k": return [`ai_cluster_set_k(${e(0)})`];
     case "set_number_learning_option_k": return [`ai_number_set_k(${e(0)})`];
-    case "set_decisiontree_option": return [`ai_decision_tree_set_option(${entropyString(String(at(0) ?? ''))}, ${e(1)})`];
+    case "set_decisiontree_option": return typeof at(0) === 'string'
+      ? [`ai_decision_tree_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
+    case "set_svm_option": return typeof at(0) === 'string'
+      ? [`ai_svm_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
+    case "set_logistic_regression_option": return typeof at(0) === 'string'
+      ? [`ai_logistic_set_option(${entropyString(String(at(0)))}, ${e(1)})`] : unsupported(ctx, block);
+    case "set_logistic_regression_optimizer": return typeof at(0) === 'string'
+      ? [`ai_logistic_set_optimizer(${entropyString(String(at(0)))})`] : unsupported(ctx, block);
+    case "set_kernel_linear": return ['ai_svm_kernel_linear()'];
+    case "set_kernel_option": return typeof at(0) === 'string' && typeof at(1) === 'string'
+      ? [`ai_svm_set_kernel(${entropyString(String(at(0)))}, ${entropyString(String(at(1)))}, ${e(2)})`] : unsupported(ctx, block);
     case "retrain_model": return ['ai_retrain()'];
     case "set_cluster_option_centroids": return [`ai_cluster_set_initial(${entropyString(String(at(0) ?? ''))})`];
     case "insert_data_for_test":

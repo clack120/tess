@@ -8,7 +8,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { makeTar } from '@entropy/compiler';
 import { readTar } from '@entropy/decompiler';
 import { EntrySession } from '../packages/cli/src/entry-session.ts';
-import { readInputs, upload } from '../packages/cli/src/upload.ts';
+import { readInputs, sourceFromEnt, upload } from '../packages/cli/src/upload.ts';
 
 const CDN = 'https://entry-cdn.pstatic.net';
 
@@ -30,6 +30,39 @@ function archive(pictures: { name: string; filename: string; bytes: Buffer }[]):
     })),
   ]));
 }
+
+test('plain TAR stays independent if caller changes its header during parsing', async () => {
+  const input = gunzipSync(archive([{ name: 'first', filename: 'aaaafirst', bytes: Buffer.from('first asset') }]));
+  const pending = sourceFromEnt(input);
+  input[0] = 0x1f; input[1] = 0x8b;
+  const source = await pending;
+  const data = source.files.get('temp/aa/aa/image/aaaafirst.png')!;
+  const assetOffset = input.indexOf(Buffer.from('first asset'));
+  assert.ok(assetOffset > 0);
+  input[assetOffset] = 0x46;
+  assert.equal(data.toString(), 'first asset');
+});
+
+test('archive upload files retain byte boundaries and are independent of the input archive', async () => {
+  const compressed = archive([
+    { name: 'first', filename: 'aaaafirst', bytes: Buffer.from('first asset') },
+    { name: 'second', filename: 'bbbbsecond', bytes: Buffer.from('second asset') },
+  ]);
+  for (const input of [compressed, gunzipSync(compressed)]) {
+    const source = await sourceFromEnt(input);
+    const first = source.files.get('temp/aa/aa/image/aaaafirst.png')!;
+    const second = source.files.get('temp/bb/bb/image/bbbbsecond.png')!;
+    assert.equal(first.toString(), 'first asset');
+    assert.equal(second.toString(), 'second asset');
+    const originalInput = Buffer.from(input);
+    first[0] = 0x46;
+    assert.equal(second.toString(), 'second asset');
+    assert.deepEqual(input, originalInput);
+    input.fill(0);
+    assert.equal(first.toString(), 'First asset');
+    assert.equal(second.toString(), 'second asset');
+  }
+});
 
 /** A fake playentry.org: sign-in, a CDN holding `stored`, the import and delete routes. */
 function fakeEntry(stored: Map<string, Buffer>) {

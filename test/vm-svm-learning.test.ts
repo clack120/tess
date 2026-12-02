@@ -7,6 +7,7 @@ const learning = { type:'svm', url:'learning/models/u/m/1' };
 test('SVM loads the serialized model, maps labels, and frees once', async () => {
   let freed=0;
   const host=new SvmLearning(learning, async()=>({load(serialized:string) { assert.equal(serialized,'model'); return {predict(values:number[][]) { assert.deepEqual(values,[[2]]); return [1]; },free(){ freed++; }}; }}), async()=>Response.json({serializeModel:'model',result:{valueMap:{'2':'B'},accuracy:0.75}}));
+  await host.whenLoaded();
   assert.equal(await host.predict([2]),'B');
   assert.equal(host.result?.accuracy,0.75);
   host.dispose(); host.dispose(); await Promise.resolve();

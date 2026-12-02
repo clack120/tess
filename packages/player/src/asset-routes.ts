@@ -38,16 +38,21 @@ export function assetRoutes(
 
   // Do not assign an alias when different folders claim the same name.
   const claims = new Map<string, Set<string>>();
-  for (const { source } of assets) {
-    const url = publicPath(source, assetDirs);
+  // The same path is used again to construct rewrites below. Resolve it once
+  // per asset instead of repeating every directory comparison.
+  const publicPaths = assets.map(({ source }) => publicPath(source, assetDirs));
+  for (let i = 0; i < assets.length; i++) {
+    const { source } = assets[i]!;
+    const url = publicPaths[i];
     if (!url || isReserved(url, reserved)) continue;
     if (!claims.has(url)) claims.set(url, new Set());
     claims.get(url)!.add(source);
   }
 
   const rewrites = new Map<string, string>();
-  for (const { source, target } of assets) {
-    const url = publicPath(source, assetDirs);
+  for (let i = 0; i < assets.length; i++) {
+    const { source, target } = assets[i]!;
+    const url = publicPaths[i];
     if (!url || claims.get(url)?.size !== 1) continue;
     files.set(url, source);
     rewrites.set(target, url);

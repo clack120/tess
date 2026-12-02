@@ -56,6 +56,8 @@ export class NumberLearning {
   private neighbors: number;
   private table: { id?: unknown; fieldsInfo?: unknown; select?: unknown };
   private trained = true;
+  private eager = false;
+  private ready = false;
 
   constructor(learning: Record<string, unknown>, fetcher: typeof fetch = (...args) => fetch(...args)) {
     this.learning = learning;
@@ -65,6 +67,10 @@ export class NumberLearning {
   }
 
   isTrained(): boolean { return this.trained; }
+  preload(): void {
+    this.eager = true;
+    void this.load().catch(error => console.warn('[entropy] 숫자 AI 모델을 불러오지 못했습니다:', error));
+  }
   // Entry reinitializes the status on stop, but keeps the current model and
   // options when the model URL and ID have not changed.
   reset(): void { this.trained = true; }
@@ -94,6 +100,7 @@ export class NumberLearning {
     }
     this.model = Promise.resolve({ data, labels, minVector, maxVector, neighbors: this.neighbors,
       numLabels: new Set(labels).size });
+    this.ready = true;
     this.trained = true;
   }
 
@@ -115,6 +122,7 @@ export class NumberLearning {
           // Entry's initial model download can finish after retraining and
           // replace the newly trained points and options.
           this.model = Promise.resolve(model);
+          this.ready = true;
           return model;
         }).catch(error => { if (this.model === loading) this.model = null; throw error; });
       this.model = loading;
@@ -124,6 +132,7 @@ export class NumberLearning {
 
   async predict(data: number[]): Promise<NumberLearningResult[]> {
     if (this.learning.type !== 'number') throw new Error('지원하지 않는 AI 학습 모델입니다.');
+    if (this.eager && !this.ready) throw new Error('숫자 AI 학습 모델을 아직 사용할 수 없습니다.');
     const model = await this.load();
     this.result = classifyNumbers({ ...model, neighbors: this.neighbors }, data);
     return this.result;

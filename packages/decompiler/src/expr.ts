@@ -490,6 +490,15 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
         : entropyLiteral(field);
       return `entry_value("change_hex_to_rgb", ${read(at(0))}, ${value})`;
     }
+    case 'get_translated_string': {
+      const source = at(0), target = at(2);
+      if (typeof source === 'string' && typeof target === 'string') {
+        return `get_translated_string(${entropyString(source)}, ${read(at(1))}, ${entropyString(target)})`;
+      }
+      const savedField = (value: any) => value == null ? 'entry_field()'
+        : typeof value === 'object' ? `entry_field(${read(value)})` : entropyLiteral(value);
+      return `entry_value("get_translated_string", ${read(at(1))}, ${savedField(source)}, ${savedField(target)})`;
+    }
     case 'text_read': return `text_content(${entropyString(targetName(ctx, at(0)))})`;
 
     case 'get_table_count': {

@@ -56,6 +56,7 @@ function includeNotices(folder: string, dependencies: boolean): void {
 }
 includeNotices(path.join(root, 'packages/vm/node_modules/pixi.js'), true);
 includeNotices(path.join(root, 'packages/vm/node_modules/dexie'), true);
+includeNotices(path.join(root, 'packages/vm/node_modules/ua-parser-js'), true);
 includeNotices(path.join(root, 'packages/vm/node_modules/khaiii'), true);
 includeNotices(path.join(root, 'packages/vm/node_modules/libsvm-js'), true);
 notices.push(`TensorFlow.js 4.22.0, Apache-2.0\n${fs.readFileSync(path.join(root, 'packages/vm/node_modules/khaiii/LICENSE'), 'utf8')}`);

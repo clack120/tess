@@ -72,7 +72,10 @@ async function loadEnt(file: string, options: LoadOptions): Promise<LoadedProjec
   const entries = await readTar(fs.readFileSync(file));
   const projectEntry = findProjectEntry(entries);
   if (!projectEntry) throw new Error('project.json 을 찾지 못했습니다 — .ent 파일을 확인하세요.');
-  const project = JSON.parse(Buffer.from(projectEntry.data).toString('utf8')) as EntryProject;
+  // TAR entries are views into the decompressed archive; avoid copying a large
+  // project.json before decoding, while respecting the view's boundaries.
+  const bytes = projectEntry.data;
+  const project = JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) as EntryProject;
   if (!project || !Array.isArray(project.objects)) throw new Error('project.json 에 objects 배열이 없습니다.');
   const files = entries.filter((entry) => entry !== projectEntry);
   const urls = new Set(files.map((entry) => entry.name));

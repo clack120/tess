@@ -1300,6 +1300,16 @@ function rejectRuntimeTransparent(name: string, node: Node, ctx: Context): null 
 
 function compileCallStatement(node: ExpressionStatementNode, ctx: Context): EntryBlock[] {
   const call = node.expression;
+  if (call.callee === 'entry_layer') {
+    const [target] = call.arguments;
+    if (call.arguments.length === 1 && target?.type === 'Unary' && target.operator === '-' && target.argument.type === 'Number') {
+      return [ctx.block('change_object_index', [-target.argument.value, null])];
+    }
+    if (call.arguments.length !== 1 || !target || (target.type !== 'String' && target.type !== 'Number' && target.type !== 'Boolean')) {
+      return blocksOf([ctx.error(call, 'entry_layer() 에는 저장된 선택값 하나를 지정하세요.')]);
+    }
+    return [ctx.block('change_object_index', [target.value, null])];
+  }
   if (call.callee === 'entry_stop') {
     const [target] = call.arguments;
     if (call.arguments.length === 1 && target?.type === 'Unary' && target.operator === '-' && target.argument.type === 'Number') {
@@ -1363,6 +1373,33 @@ function compileCallStatement(node: ExpressionStatementNode, ctx: Context): Entr
     if (call.arguments.length !== 2 || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_decision_tree_set_option()에는 옵션 문자열과 값이 필요합니다.')]);
     const value = compileValue(call.arguments[1], ctx);
     return value ? [ctx.block('set_decisiontree_option', [field.value, value, null])] : [];
+  }
+  if (call.callee === 'ai_logistic_set_option') {
+    const field = call.arguments[0];
+    if (call.arguments.length !== 2 || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_logistic_set_option()에는 옵션 문자열과 값이 필요합니다.')]);
+    const value = compileValue(call.arguments[1], ctx);
+    return value ? [ctx.block('set_logistic_regression_option', [field.value, value, null])] : [];
+  }
+  if (call.callee === 'ai_logistic_set_optimizer') {
+    const value = call.arguments[0];
+    if (call.arguments.length !== 1 || value?.type !== 'String') return blocksOf([ctx.error(call, 'ai_logistic_set_optimizer()에는 문자열이 필요합니다.')]);
+    return [ctx.block('set_logistic_regression_optimizer', [value.value, null])];
+  }
+  if (call.callee === 'ai_svm_set_option') {
+    const field = call.arguments[0];
+    if (call.arguments.length !== 2 || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_svm_set_option()에는 옵션 문자열과 값이 필요합니다.')]);
+    const value = compileValue(call.arguments[1], ctx);
+    return value ? [ctx.block('set_svm_option', [field.value, value, null])] : [];
+  }
+  if (call.callee === 'ai_svm_kernel_linear') {
+    if (call.arguments.length !== 0) return blocksOf([ctx.error(call, 'ai_svm_kernel_linear()에는 인자를 넣지 않습니다.')]);
+    return [ctx.block('set_kernel_linear', [null])];
+  }
+  if (call.callee === 'ai_svm_set_kernel') {
+    const kernel = call.arguments[0], field = call.arguments[1];
+    if (call.arguments.length !== 3 || kernel?.type !== 'String' || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_svm_set_kernel()에는 커널, 옵션 문자열과 값이 필요합니다.')]);
+    const value = compileValue(call.arguments[2], ctx);
+    return value ? [ctx.block('set_kernel_option', [kernel.value, field.value, value, null])] : [];
   }
   if (call.callee === 'ai_retrain') {
     if (call.arguments.length !== 0) return blocksOf([ctx.error(call, 'ai_retrain()에는 인자를 넣지 않습니다.')]);

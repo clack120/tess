@@ -157,6 +157,14 @@ export function createOps(vm: Vm) {
     }
   }
 
+  function applyChangedEffects(entity: Entity, hsv: number, brightness: number, alpha: number): void {
+    // Store the clamp even when it returns to the previous visible value.
+    entity.effect.alpha = cast.clamp(entity.effect.alpha, 0, 1);
+    if (Object.is(entity.effect.hsv, hsv) && Object.is(entity.effect.brightness, brightness) &&
+        Object.is(entity.effect.alpha, alpha)) return;
+    entity.applyEffects();
+  }
+
   function targetFor(id: string): Target | null {
     return vm.targetOf(id);
   }
@@ -549,6 +557,7 @@ export function createOps(vm: Vm) {
     },
 
     addEffect(entity: Entity, effect: string, value: number): void {
+      const { hsv, brightness, alpha } = entity.effect;
       if (effect === 'color') {
         entity.effect.hsv += value;
       } else if (effect === 'brightness') {
@@ -556,10 +565,11 @@ export function createOps(vm: Vm) {
       } else if (effect === 'transparency') {
         entity.effect.alpha -= value / 100;
       }
-      entity.applyEffects();
+      applyChangedEffects(entity, hsv, brightness, alpha);
     },
 
     setEffect(entity: Entity, effect: string, value: number): void {
+      const { hsv, brightness, alpha } = entity.effect;
       if (effect === 'color') {
         entity.effect.hsv = value;
       } else if (effect === 'brightness') {
@@ -567,7 +577,7 @@ export function createOps(vm: Vm) {
       } else if (effect === 'transparency') {
         entity.effect.alpha = 1 - value / 100;
       }
-      entity.applyEffects();
+      applyChangedEffects(entity, hsv, brightness, alpha);
     },
 
     // Legacy size setters use the saved scale, so 100 always means the original size.
@@ -993,12 +1003,15 @@ export function createOps(vm: Vm) {
       return (entry as unknown as Record<string, unknown> | undefined)?.[String(option)] || 0;
     },
 
-    // Entry exposes isTrained only on its number and cluster modules.
+    // Entry exposes the active model module’s current training state.
     learningTrained() {
       if (!vm.learningActive || !vm.learningHasModelPath) return undefined;
       if (vm.learningType === 'cluster') return vm.clusterLearning?.isTrained();
       if (vm.learningType === 'number') return vm.numberLearning?.isTrained();
       if (vm.learningType === 'decisionTree') return vm.decisionTreeLearning?.isTrained();
+      if (vm.learningType === 'regression') return vm.regressionLearning?.isTrained?.();
+      if (vm.learningType === 'logisticRegression') return vm.logisticLearning?.isTrained?.();
+      if (vm.learningType === 'svm') return vm.svmLearning?.isTrained?.();
       return undefined;
     },
     clusterCount() { return vm.clusterLearning ? vm.clusterLearning.count() : 0; },
@@ -1023,7 +1036,37 @@ export function createOps(vm: Vm) {
     decisionTreeOption(name: unknown, value: number) { vm.decisionTreeLearning?.setOption(name, value); },
     *decisionTreeTrain() {
       // Entry's wrapper does not await this model's async train() call.
-      void vm.decisionTreeLearning?.train(vm.tables).catch(() => {});
+      void vm.decisionTreeLearning?.train(vm.tables).catch(error => console.warn('[entropy] AI 결정 트리 재학습 실패:', error));
+      yield* settle(Promise.resolve());
+    },
+    svmOption(name: unknown, value: number) { vm.svmLearning?.setOption?.(String(name), value); },
+    *svmLinear() {
+      vm.svmLearning?.setOption?.('kernel', 'linear');
+      vm.svmLearning?.setOption?.('degree', 3);
+      vm.svmLearning?.setOption?.('gamma', 1);
+      yield* settle(Promise.resolve());
+    },
+    svmKernel(kernel: unknown, option: unknown, value: number) {
+      vm.svmLearning?.setOption?.('gamma', 1);
+      vm.svmLearning?.setOption?.('degree', 3);
+      vm.svmLearning?.setOption?.('kernel', String(kernel));
+      vm.svmLearning?.setOption?.(String(option), value);
+    },
+    *svmTrain() {
+      if (!vm.svmLearning?.train) throw new Error('SVM 학습 실행기를 사용할 수 없습니다.');
+      void vm.svmLearning.train(vm.tables).catch(error => console.warn('[entropy] SVM 재학습 실패:', error));
+      yield* settle(Promise.resolve());
+    },
+
+    *regressionTrain() {
+      // Entry starts regression training without awaiting the model's async work.
+      void vm.regressionLearning?.train?.(vm.tables).catch(error => console.warn('[entropy] AI 회귀 재학습 실패:', error));
+      yield* settle(Promise.resolve());
+    },
+
+    logisticOption(name: unknown, value: unknown) { vm.logisticLearning?.setOption?.(name, value); },
+    *logisticTrain() {
+      void vm.logisticLearning?.train?.(vm.tables).catch(error => console.warn('[entropy] AI 로지스틱 회귀 재학습 실패:', error));
       yield* settle(Promise.resolve());
     },
 
@@ -1107,7 +1150,11 @@ export function createOps(vm: Vm) {
     },
 
     textEffect(entity: Entity, effect: string, mode: string): void {
+      if (entity.type !== 'textBox') return;
       const on = mode === 'on';
+      const beforeBold = entity.fontBold, beforeItalic = entity.fontItalic;
+      const beforeUnderline = entity.underLine, beforeStrike = entity.strike;
+      const beforeWidth = entity.width, beforeHeight = entity.height;
       if (effect === 'fontBold') {
         entity.fontBold = on;
       } else if (effect === 'fontItalic') {
@@ -1120,7 +1167,8 @@ export function createOps(vm: Vm) {
       // Underline and strike do not change font metrics in Entry: updateTextbox
       // remeasures width only. Bold and italic also run syncFont, changing height.
       entity.measure(effect === 'fontBold' || effect === 'fontItalic');
-      entity.touch();
+      if (beforeBold !== entity.fontBold || beforeItalic !== entity.fontItalic || beforeUnderline !== entity.underLine ||
+          beforeStrike !== entity.strike || !Object.is(beforeWidth, entity.width) || !Object.is(beforeHeight, entity.height)) entity.touch();
     },
 
     textFont(entity: Entity, font: string): void {
@@ -1130,12 +1178,16 @@ export function createOps(vm: Vm) {
     },
 
     textColor(entity: Entity, colour: string): void {
-      entity.colour = colour.startsWith('#') ? colour : `#${colour}`;
+      const next = colour.startsWith('#') ? colour : `#${colour}`;
+      if (entity.colour === next) return;
+      entity.colour = next;
       entity.touch();
     },
 
     textBgColor(entity: Entity, colour: string): void {
-      entity.bgColor = colour.startsWith('#') ? colour : `#${colour}`;
+      const next = colour.startsWith('#') ? colour : `#${colour}`;
+      if (entity.bgColor === next) return;
+      entity.bgColor = next;
       entity.touch();
     },
 
@@ -1570,9 +1622,7 @@ export function createOps(vm: Vm) {
       })());
     },
 
-    *translate(sourceName: string, text: string, targetName: string): Generator<number, string> {
-      const source = languageCode(String(sourceName));
-      const target = languageCode(String(targetName));
+    *translate(sourceName: unknown, text: string, targetName: unknown): Generator<number, string> {
       // Invalid translation text returns Entry's reason rather than an API result.
       if (!text) {
         return NO_SENTENCE;
@@ -1581,9 +1631,12 @@ export function createOps(vm: Vm) {
         return SENTENCE_TOO_LONG;
       }
       // Skip the API call when source and target languages match.
-      if (String(source) === String(target)) {
+      // Entry compares the original dropdown values before making a request.
+      if (sourceName == targetName) {
         return text;
       }
+      const source = languageCode(String(sourceName));
+      const target = languageCode(String(targetName));
       const answer = vm.translator?.translate(text, String(source), String(target));
       if (!answer) {
         return UNKNOWN_SENTENCE;
@@ -1618,7 +1671,7 @@ export function createOps(vm: Vm) {
         vm.startTimer();
       } else if (action === 'STOP') {
         vm.pauseTimer();
-      } else {
+      } else if (action === 'RESET') {
         vm.resetTimer();
       }
     },

@@ -79,6 +79,8 @@ test('zip 으로 내보내면 페이지·작품·모듈·에셋이 모두 들어
   assert.ok(files.has('index.html'));
   assert.ok(files.has('project.json'));
   assert.ok(files.has('vm/web/boot.js'));
+  assert.ok(files.has('vm/runtime/ml-cart-bundle.mjs'));
+  assert.match(files.get('vm/runtime/ml-cart-bundle.mjs')!.toString('utf8'), /Copyright \(c\) 2015 ml\.js/);
   assert.ok(files.has('vm/pixi.mjs'));
   assert.ok(files.has('vm/core/index.js'));
   assert.ok(files.has('vm/core/src/expansion.js'));

@@ -181,11 +181,20 @@ export async function sourceFromEnt(archive: Buffer): Promise<UploadSource> {
 }
 
 async function readEnt(archive: Buffer): Promise<UploadSource> {
+  // Record the same format that readTar sees before yielding to the caller.
+  const owned = archive[0] === 0x1f && archive[1] === 0x8b;
   const entries = await readTar(archive);
   const projectEntry = findProjectEntry(entries);
   if (!projectEntry) throw new Error('.ent 안에 project.json이 없습니다.');
   const project = JSON.parse(new TextDecoder().decode(projectEntry.data)) as Json;
-  const files = new Map(entries.map(entry => [entry.name.replaceAll('\\', '/').replace(/^\.\//, ''), Buffer.from(entry.data)] as const));
+  // A gzip archive was inflated into an owned buffer, so its entries can
+  // share that buffer without copying every asset. Plain TAR entries still
+  // need copies: their backing storage belongs to the caller of sourceFromEnt.
+  const files = new Map(entries.map(entry => {
+    const bytes = entry.data;
+    const data = owned ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.from(bytes);
+    return [entry.name.replaceAll('\\', '/').replace(/^\.\//, ''), data] as const;
+  }));
   return { project, files };
 }
 

@@ -372,9 +372,12 @@ export class Entity {
   }
 
   setText(text: string): void {
+    const previousText = this.text;
+    const previousWidth = this.width;
     this.text = text;
+    // Repeat the measurement even for identical text: a font may have loaded.
     this.measure(false);
-    this.touch();
+    if (previousText !== this.text || !Object.is(previousWidth, this.width)) this.touch();
   }
 
   // Update width immediately after text changes; only font changes also remeasure saved height.
@@ -398,11 +401,17 @@ export class Entity {
     }
     const absoluteRegX = this.regX - this.width / 2;
     const absoluteRegY = this.regY - this.height / 2;
+    const nextRegX = this.type === 'textBox' ? 0 : picture.dimension.width / 2 + absoluteRegX;
+    const nextRegY = this.type === 'textBox' ? 0 : picture.dimension.height / 2 + absoluteRegY;
+    // Re-selecting an unchanged costume is common inside loops. Preserve the
+    // exact registration-point arithmetic before deciding it is a no-op.
+    if (this.picture === picture && Object.is(this.width, picture.dimension.width) &&
+        Object.is(this.height, picture.dimension.height) && Object.is(this.regX, nextRegX) && Object.is(this.regY, nextRegY)) return;
     this.picture = picture;
     this.width = picture.dimension.width;
     this.height = picture.dimension.height;
-    this.setRegX(this.width / 2 + absoluteRegX);
-    this.setRegY(this.height / 2 + absoluteRegY);
+    this.setRegX(nextRegX);
+    this.setRegY(nextRegY);
     this.touch();
   }
 

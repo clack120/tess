@@ -59,8 +59,8 @@ function setup() {
 
 test('stamp applies its captured colour filter and releases it on erase', () => {
   const { create, context } = setup();
-  let destroyed = false;
-  context.ColorMatrixFilter = class { matrix: number[] = []; destroy() { destroyed = true; } };
+  let destroyed = 0;
+  context.ColorMatrixFilter = class { matrix: number[] = []; destroy() { destroyed++; } };
   context.Sprite = class {
     scale = { set() {} }; pivot = { set() {} }; position = { set() {} };
     rotation = 0; alpha = 1; filters: unknown[] = []; destroy() {}
@@ -76,10 +76,10 @@ test('stamp applies its captured colour filter and releases it on erase', () => 
   renderer.textures.set('p', { width: 10, height: 10 });
   renderer.stamp(entity);
   const stamp = view.stamps[0] as any;
-  assert.equal(stamp.filters.length, 1);
+  assert.equal(stamp.filters.length, 2);
   assert.ok(stamp.__stampFilter.matrix.some((v: number, i: number) => v !== (i % 6 === 0 ? 1 : 0)));
   renderer.eraseAll(entity);
-  assert.equal(destroyed, true);
+  assert.equal(destroyed, 2);
   assert.equal(view.stamps.length, 0);
 });
 
@@ -151,6 +151,30 @@ test('text baselines follow the two Entry render modes and keep the wrap thresho
   renderer.options.boost = false;
   draw();
   assert.equal(view.text.text, 'A\nB');
+});
+
+test('moving text keeps local graphics, while content, scale and fonts refresh them', () => {
+  const { create, context } = setup();
+  context.TextStyle = class { constructor(options: object) { Object.assign(this, options); } };
+  const renderer = create();
+  renderer.textResolution = () => 1;
+  const entity = { text: 'A', colour: '#000000', fontFamily: 'sans-serif', fontSize: 20,
+    width: 100, height: 60, lineBreak: false, scaleX: 1, scaleY: 1, version: 1, x: 0 };
+  let clears = 0;
+  const view = {
+    text: { text: '', anchor: { set() {} }, position: { set() {} } },
+    background: { clear() { clears++; } }, decoration: { clear() {} }, colour: null,
+  };
+  renderer.syncTextBox(entity, view);
+  entity.x++; entity.version++;
+  renderer.syncTextBox(entity, view);
+  assert.equal(clears, 1);
+  assert.equal((view as any).textVersion, 2);
+  entity.text = 'B'; renderer.syncTextBox(entity, view);
+  entity.scaleX = 2; renderer.syncTextBox(entity, view);
+  renderer.textStyles.clear(); renderer.syncTextBox(entity, view);
+  assert.equal(clears, 4);
+  assert.equal(view.text.text, 'B');
 });
 
 test('multiline text decoration follows each aligned line', () => {
@@ -391,7 +415,7 @@ test('entering an unloaded scene refreshes static costumes and never stretches a
   renderer.views.set(entity, view);
   renderer.sceneLayers.set('first', { visible: true, destroy() {} });
   renderer.sceneLayers.set('second', { visible: false, destroy() {} });
-  renderer.flush(); assert.equal(entity.dirty, false); assert.equal(renderer.textures.size, 0);
+  renderer.flush(); assert.equal(entity.dirty, true); assert.equal(renderer.textures.size, 0);
   renderer.setScene('second'); assert.equal(entity.dirty, true);
   renderer.flush(); await s.settle(); renderer.flush();
   const kept = sprite.texture;
@@ -562,4 +586,268 @@ test('unchanged costumes share a pending load across project reloads', async () 
   s.pending[0]!(); await Promise.all([old, loading]);
   assert.equal(renderer.textures.get('p'), s.cache.get('https://example.test/picture.png'));
   renderer.destroy(); await s.settle(); assert.equal(s.cache.size, 0);
+});
+
+test('combined effects keep Entry filter order and release the filters on reset', () => {
+  const { create, context } = setup();
+  let destroyed = 0;
+  context.ColorMatrixFilter = class { matrix: number[] = []; destroy() { destroyed++; } };
+  const renderer = create();
+  const entity = { effect: { brightness: 50, hsv: 10, hue: 0 } };
+  const view = { root: { filters: [] }, filter: null, effectFilters: [] };
+  renderer.applyEffects(entity, view);
+  assert.equal(view.effectFilters.length, 2);
+  const apply = (value: number[], matrix: number[]) => Array.from({ length: 4 }, (_, row) => {
+    const at = row * 5;
+    return Math.max(0, Math.min(1, matrix[at]! * value[0]! + matrix[at + 1]! * value[1]!
+      + matrix[at + 2]! * value[2]! + matrix[at + 3]! * value[3]! + matrix[at + 4]!));
+  });
+  let pixel = [50 / 255, 80 / 255, 100 / 255, 1];
+  for (const filter of view.effectFilters as { matrix: number[] }[]) pixel = apply(pixel, filter.matrix);
+  assert.deepEqual(pixel.map(v => Math.round(v * 255)), [100, 102, 0, 255]);
+  entity.effect.brightness = 0; entity.effect.hsv = 0;
+  renderer.applyEffects(entity, view);
+  assert.equal(destroyed, 2);
+  assert.equal(view.effectFilters.length, 0);
+  assert.equal(view.root.filters.length, 0);
+});
+
+test('unchanged effects do not rewrite filters as a sprite moves, but changes still apply', () => {
+  const { create, context } = setup();
+  let destroyed = 0, assignments = 0;
+  context.ColorMatrixFilter = class { matrix: number[] = []; destroy() { destroyed++; } };
+  let filters: unknown[] = [];
+  const root = { set filters(value: unknown[]) { assignments++; filters = value; }, get filters() { return filters; } };
+  const renderer = create();
+  const entity = { effect: { brightness: 20, hue: 10, hsv: 0 } };
+  const view = { root, effectFilters: [], filter: null };
+  renderer.applyEffects(entity, view);
+  const first = [...filters];
+  renderer.applyEffects(entity, view);
+  assert.equal(assignments, 1);
+  assert.equal(filters.length, first.length);
+  assert.equal(filters[0], first[0]);
+  assert.equal(filters[1], first[1]);
+  entity.effect.hue = 25;
+  renderer.applyEffects(entity, view);
+  assert.equal(assignments, 2);
+  assert.equal(filters.length, first.length);
+  assert.equal(filters[0], first[0]);
+  assert.equal(filters[1], first[1]);
+  entity.effect.brightness = entity.effect.hue = 0;
+  renderer.applyEffects(entity, view);
+  assert.equal(assignments, 3);
+  assert.equal(filters.length, 0);
+  assert.equal(destroyed, 2);
+});
+
+test('hidden views keep pending updates without drawing until they become visible', () => {
+  const { create } = setup();
+  const renderer = create();
+  const layer = { visible: true };
+  const entity = { target: { sceneId: 's' }, visible: false, dirty: true };
+  const view = { root: { visible: false } };
+  renderer.views.set(entity, view);
+  renderer.sceneLayers.set('s', layer);
+  let syncs = 0, draws = 0;
+  renderer.sync = (e: typeof entity, v: typeof view) => { syncs++; v.root.visible = e.visible; };
+  renderer.groupChanged = () => false;
+  renderer.draw = () => { draws++; renderer.redraw = false; };
+  renderer.redraw = false;
+  renderer.flush();
+  assert.equal(entity.dirty, true);
+  assert.equal(syncs, 0);
+  assert.equal(draws, 0);
+  entity.visible = true;
+  renderer.flush();
+  assert.equal(entity.dirty, false);
+  assert.equal(syncs, 1);
+  assert.equal(draws, 1);
+  layer.visible = false;
+  entity.dirty = true;
+  renderer.flush();
+  assert.equal(entity.dirty, true);
+  assert.equal(syncs, 1);
+  assert.equal(draws, 1);
+  layer.visible = true;
+  renderer.flush();
+  assert.equal(entity.dirty, false);
+  assert.equal(syncs, 2);
+  assert.equal(draws, 2);
+  entity.visible = false;
+  entity.dirty = true;
+  renderer.flush();
+  assert.equal(view.root.visible, false);
+  assert.equal(draws, 3, 'transition to hidden must erase the previous image');
+});
+
+test('a dirty hidden text hit refreshes geometry even when its version is unchanged', () => {
+  const { create } = setup();
+  const renderer = create();
+  const entity = { dirty: true, version: 3 };
+  const view = { text: {}, textVersion: 3, background: { containsPoint: () => true } };
+  renderer.views.set(entity, view);
+  let refreshed = 0;
+  renderer.syncTextBox = () => { refreshed++; };
+  assert.equal(renderer.textHitAt(entity, 0, 0), true);
+  assert.equal(refreshed, 1);
+});
+
+test('SVG selection is cached by both URL and saved costume dimensions', async () => {
+  for (const order of [[10, 20], [20, 10]]) {
+    const { create, context } = setup();
+    let fetches = 0;
+    context.fetchAsset = async () => { fetches++; return { text: async () => '<svg width="10" height="10"></svg>' }; };
+    const renderer = create();
+    const result: boolean[] = [];
+    for (const size of order) result.push(await renderer.vectorIsBetter({ fileurl: '/shared.svg', dimension: { width: size, height: size } }));
+    assert.deepEqual(result, order.map(size => size === 10));
+    assert.equal(fetches, 1, 'SVG source is reused across sizes');
+  }
+});
+
+test('concurrent SVG reads share a request, retry failures, and discard removed in-flight cache entries', async () => {
+  const { create, context, settle } = setup();
+  const requests: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+  context.fetchAsset = () => new Promise((resolve, reject) => requests.push({ resolve, reject }));
+  const renderer = create();
+  renderer.setSvgBudget = () => {};
+  const old = renderer.svgText('/shared.svg');
+  const alsoOld = renderer.svgText('/shared.svg');
+  assert.equal(requests.length, 1);
+  await renderer.preload([]);
+  const replacement = renderer.svgText('/shared.svg');
+  assert.equal(requests.length, 2);
+  requests[0]!.resolve({ text: async () => 'old' });
+  assert.equal(await old, 'old');
+  assert.equal(await alsoOld, 'old');
+  requests[1]!.resolve({ text: async () => 'new' });
+  assert.equal(await replacement, 'new');
+  assert.equal(await renderer.svgText('/shared.svg'), 'new');
+  const failed = renderer.svgText('/retry.svg');
+  requests[2]!.reject(new Error('network'));
+  await assert.rejects(failed);
+  const retry = renderer.svgText('/retry.svg');
+  assert.equal(requests.length, 4);
+  requests[3]!.resolve({ text: async () => 'retry' });
+  assert.equal(await retry, 'retry');
+  await settle();
+});
+
+test('superseded SVG reads cannot replace the new choice for the same URL', async () => {
+  const { create, context } = setup();
+  const requests: Array<(value: unknown) => void> = [];
+  context.fetchAsset = () => new Promise(resolve => requests.push(resolve));
+  const renderer = create();
+  renderer.setSvgBudget = () => {};
+  const picture = { fileurl: '/shared.svg', dimension: { width: 10, height: 10 } };
+  const stale = renderer.vectorIsBetter(picture);
+  await renderer.preload([]);
+  const current = renderer.vectorIsBetter(picture);
+  assert.equal(requests.length, 2);
+  requests[1]!({ text: async () => '<svg width="10" height="10"></svg>' });
+  assert.equal(await current, true);
+  requests[0]!({ text: async () => '<svg width="30" height="30"></svg>' });
+  assert.equal(await stale, false);
+  assert.equal(await renderer.vectorIsBetter(picture), true);
+  assert.equal(requests.length, 2);
+});
+
+test('SVG choice applies the current costume PNG fallback after dimensions change', async () => {
+  const { create, context } = setup();
+  context.fetchAsset = async () => ({ text: async () => '<svg width="10" height="10"></svg>' });
+  const renderer = create();
+  const picture = { id: 'p', imageType: 'svg', fileurl: '/shared.svg', pngurl: '/first.png', dimension: { width: 10, height: 10 } };
+  assert.equal(await renderer.pickUrl(picture), '/shared.svg');
+  assert.equal(await renderer.pickUrl({ ...picture, dimension: { width: 30, height: 30 } }), '/first.png');
+  assert.equal(await renderer.pickUrl({ ...picture, pngurl: '/new.png', dimension: { width: 30, height: 30 } }), '/new.png');
+  assert.equal(await renderer.pickUrl({ ...picture, pngurl: '', dimension: { width: 30, height: 30 } }), '/shared.svg');
+});
+
+test('preload keeps same-URL SVG and different-size PNG textures distinct across replacement', async () => {
+  const { create, context, settle } = setup();
+  context.fetchAsset = async () => ({ text: async () => '<svg width="10" height="10"></svg>' });
+  const renderer = create();
+  renderer.setSvgBudget = () => {};
+  const first = { id: 'a', name: 'A', imageType: 'svg', fileurl: '/shared.svg', pngurl: '/a.png', dimension: { width: 10, height: 10 } };
+  const other = { id: 'b', name: 'B', imageType: 'svg', fileurl: '/shared.svg', pngurl: '/b.png', dimension: { width: 30, height: 30 } };
+  await renderer.preload([{ pictures: [first, other] }]);
+  assert.ok(renderer.svgBaked.has('a'));
+  assert.equal(renderer.rasterSources.get('b'), '/b.png');
+  const svgTexture = renderer.textures.get('a');
+  const oldTexture = renderer.textures.get('b');
+  const changed = { ...other, pngurl: '/replacement.png' };
+  await renderer.preload([{ pictures: [first, changed] }]);
+  await settle();
+  assert.equal(renderer.textures.get('a'), svgTexture);
+  assert.notEqual(renderer.textures.get('b'), oldTexture);
+  assert.equal(renderer.rasterSources.get('b'), '/replacement.png');
+  renderer.destroy();
+});
+
+test('solid bottom background clears only while every rendering condition stays safe', () => {
+  const { create, context } = setup();
+  class Bitmap { width = 2; height = 2; pixels = new Uint8ClampedArray([17, 31, 63, 255, 17, 31, 63, 255, 17, 31, 63, 255, 17, 31, 63, 255]); }
+  context.ImageBitmap = Bitmap;
+  let selected: Bitmap, reads = 0;
+  context.document.createElement = () => ({ width: 0, height: 0, getContext: () => ({
+    drawImage(image: Bitmap) { selected = image; }, getImageData() { reads++; return { data: selected.pixels }; },
+  }) });
+  Object.assign(context.stage, { width: 480, height: 270, halfWidth: 240, halfHeight: 135 });
+  const renderer = create();
+  const transform = () => ({ visible: true, renderable: true, alpha: 1, mask: null, filters: [], rotation: 0,
+    blendMode: 'inherit', skew: { x: 0, y: 0 }, position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, pivot: { x: 0, y: 0 }, children: [] as any[] });
+  let clear = 0xffffff;
+  const background = { alpha: 1, get color() { return { toNumber: () => clear }; }, set color(value: any) { clear = value; } };
+  const image = new Bitmap();
+  const sprite = { ...transform(), tint: 0xffffff, anchor: { x: 0, y: 0 }, width: 480, height: 270,
+    texture: { dynamic: false, rotate: 0, trim: null, orig: { width: 2, height: 2 }, source: { resource: image }, frame: { x: 0, y: 0, width: 2, height: 2 } } };
+  const entity = { visible: true, picture: { imageType: 'png' }, x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, width: 480, height: 270, regX: 240, regY: 135 };
+  const root = { ...transform(), __entity: entity, pivot: { x: 240, y: 135 }, children: [sprite] };
+  const layer: any = { ...transform(), children: [root] };
+  const world = renderer.world;
+  Object.assign(world, transform(), { position: { x: 320, y: 180 }, children: [layer] });
+  const stage = { ...transform(), children: [world] };
+  renderer.app.stage = stage;
+  renderer.app.renderer = { gl: {}, background, screen: { width: 640, height: 360 } };
+  renderer.views.set(entity, { root, sprite });
+  const check = () => renderer.updateSolidClear();
+  check(); assert.equal(sprite.renderable, false); assert.equal(clear, 0x111f3f); assert.equal(reads, 1);
+  check(); assert.equal(reads, 1, 'unchanged bitmap is read only once');
+  const reject = (mutate: () => void, restore: () => void) => {
+    mutate(); check(); assert.equal(sprite.renderable, true); assert.equal(clear, 0xffffff);
+    restore(); check(); assert.equal(sprite.renderable, false); assert.equal(clear, 0x111f3f);
+  };
+  reject(() => { root.skew.x = .1; }, () => { root.skew.x = 0; });
+  reject(() => { stage.pivot.x = 1; }, () => { stage.pivot.x = 0; });
+  reject(() => { world.renderable = false; }, () => { world.renderable = true; });
+  reject(() => { layer.mask = {}; }, () => { layer.mask = null; });
+  reject(() => { sprite.scale.x = -1; }, () => { sprite.scale.x = 1; });
+  reject(() => { entity.x = 1; }, () => { entity.x = 0; });
+  reject(() => { layer.children.unshift({}); }, () => { layer.children.shift(); });
+  reject(() => { renderer.videoSprite = {}; }, () => { renderer.videoSprite = null; });
+  reject(() => { entity.picture.imageType = 'svg'; }, () => { entity.picture.imageType = 'png'; });
+  reject(() => { sprite.texture.dynamic = true; }, () => { sprite.texture.dynamic = false; });
+  reject(() => { sprite.texture.rotate = 2; }, () => { sprite.texture.rotate = 0; });
+  reject(() => { sprite.texture.orig.width = 3; }, () => { sprite.texture.orig.width = 2; });
+  for (let i = 1; i <= 40; i++) {
+    const change = i / 1000;
+    switch (i % 5) {
+      case 0: reject(() => { world.scale.x += change; }, () => { world.scale.x = 1; }); break;
+      case 1: reject(() => { layer.skew.y = change; }, () => { layer.skew.y = 0; }); break;
+      case 2: reject(() => { root.pivot.x += change; }, () => { root.pivot.x = 240; }); break;
+      case 3: reject(() => { sprite.anchor.y = change; }, () => { sprite.anchor.y = 0; }); break;
+      case 4: reject(() => { stage.scale.y += change; }, () => { stage.scale.y = 1; }); break;
+    }
+  }
+  clear = 0x123456; check(); assert.equal(clear, 0x111f3f);
+  entity.visible = false; check(); assert.equal(sprite.renderable, true); assert.equal(clear, 0x123456, 'host clear color is restored');
+  entity.visible = true;
+  const nonuniform = new Bitmap(); nonuniform.pixels[4]++;
+  sprite.texture.source.resource = nonuniform; check(); assert.equal(sprite.renderable, true); assert.equal(clear, 0x123456);
+  const transparent = new Bitmap(); transparent.pixels[3] = 254;
+  sprite.texture.source.resource = transparent; check(); assert.equal(sprite.renderable, true);
+  sprite.texture.source.resource = new Bitmap();
+  context.document.createElement = () => { throw new Error('readback failed'); };
+  check(); assert.equal(sprite.renderable, true, 'readback failure keeps normal rendering');
 });

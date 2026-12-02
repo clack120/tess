@@ -11,6 +11,7 @@ import { zipFiles, type ZipFile } from './zip.ts';
 import { coreExport } from '@entropy/core/node-exports';
 import { DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH } from '../runtime/model.ts';
 import { withLocalLearning } from './learning-asset.ts';
+import { uaParserModule } from './ua-parser.ts';
 
 const SRC_DIR = fileURLToPath(new URL('../', import.meta.url));
 const CORE_DIR = fileURLToPath(new URL('../../../core/', import.meta.url));
@@ -285,7 +286,7 @@ export function exportZip(options: ExportOptions): ExportResult {
       data: page(
         options.name,
         `<script type="importmap">${literal({
-          imports: { 'pixi.js': './vm/pixi.mjs', dexie: './vm/dexie.mjs' },
+          imports: { 'pixi.js': './vm/pixi.mjs', dexie: './vm/dexie.mjs', 'ua-parser-js': './vm/ua-parser.mjs' },
         })}</script>`,
         `<script type="module">${bootModule(
           {
@@ -299,6 +300,7 @@ export function exportZip(options: ExportOptions): ExportResult {
     { name: 'project.json', data: JSON.stringify(project) },
     { name: `${VM_PREFIX}pixi.mjs`, data: fs.readFileSync(PIXI_FILE) },
     { name: `${VM_PREFIX}dexie.mjs`, data: fs.readFileSync(DEXIE_FILE) },
+    { name: `${VM_PREFIX}ua-parser.mjs`, data: uaParserModule() },
   ];
   if ((options.project.learning?.type === 'image' || options.project.learning?.type === 'regression' || options.project.learning?.type === 'logisticRegression')) {
     files.push({ name: 'vm/tensorflow/tf.min.js', data: fs.readFileSync(TF_FILE) });
@@ -350,6 +352,7 @@ export function exportHtml(options: ExportOptions): ExportResult {
   }
   sources['pixi.js'] = fs.readFileSync(PIXI_FILE, 'utf-8');
   sources.dexie = fs.readFileSync(DEXIE_FILE, 'utf-8');
+  sources['ua-parser-js'] = uaParserModule();
 
   const files: Record<string, [string, string]> = {};
   for (const asset of built.assets) {

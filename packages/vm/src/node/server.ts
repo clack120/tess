@@ -17,6 +17,7 @@ import type { AssetFile, EntryProject, SourceMap } from '@entropy/compiler';
 import { playerPage } from './page.ts';
 import { DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH } from '../runtime/model.ts';
 import { withLocalLearning } from './learning-asset.ts';
+import { uaParserModule } from './ua-parser.ts';
 
 export const DEFAULT_PORT = 2014;
 
@@ -120,6 +121,7 @@ export async function serveVm(options: ServeOptions): Promise<RunningServer> {
   let sourceMapJson = JSON.stringify(options.sourceMap ?? {});
   const preactDir = findPreactDir();
   const listeners = new Set<http.ServerResponse>();
+  const moduleCache = new Map<string, { mtime: bigint; ctime: bigint; size: bigint; code: string }>();
 
   const server = http.createServer((request, response) => {
     // Reject foreign Host headers before serving project data or VM files.
@@ -200,6 +202,8 @@ export async function serveVm(options: ServeOptions): Promise<RunningServer> {
       return sendFile(response, DEXIE_FILE, MIME['.mjs']!);
     }
 
+    if (url === '/vm/ua-parser.mjs') return send(response, 200, MIME['.mjs']!, uaParserModule());
+
     if (url === '/vm/tensorflow/tf.min.js') return sendFile(response, TF_FILE, MIME['.js']!);
     if (url === '/vm/libsvm/libsvm.js') return sendFile(response, SVM_FILE, MIME['.js']!);
 
@@ -216,13 +220,20 @@ export async function serveVm(options: ServeOptions): Promise<RunningServer> {
       const core = relative.startsWith('core/');
       const root = core ? CORE_DIR : SRC_DIR;
       const file = path.join(root, core ? relative.slice('core/'.length) : relative);
-      if (!inside(root, file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      if (!inside(root, file) || !fs.existsSync(file)) {
         return send(response, 404, 'text/plain', 'not found');
+      }
+      const stat = fs.statSync(file, { bigint: true });
+      if (!stat.isFile()) return send(response, 404, 'text/plain', 'not found');
+      const cached = moduleCache.get(file);
+      if (cached && cached.mtime === stat.mtimeNs && cached.ctime === stat.ctimeNs && cached.size === stat.size) {
+        return send(response, 200, MIME['.js']!, cached.code);
       }
       const source = fs.readFileSync(file, 'utf-8');
       const code = (file.endsWith('.ts') ? stripTypes(source) : source)
         .replace(/(\bfrom\s*|\bimport\s*\(\s*)(['"])(@entropy\/core(?:\/[^'"]+)?)\2/g,
           (whole, head, quote, specifier) => coreExport(specifier) ? `${head}${quote}/vm/core/${coreExport(specifier)}${quote}` : whole);
+      moduleCache.set(file, { mtime: stat.mtimeNs, ctime: stat.ctimeNs, size: stat.size, code });
       return send(response, 200, MIME['.js']!, code);
     }
 

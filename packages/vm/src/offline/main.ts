@@ -1,7 +1,11 @@
 import { loadTextures } from 'pixi.js';
 import { boot, type BootOptions, type EntropyHandle } from '../web/boot.ts';
 import { mountInspector } from '../web/inspector.ts';
-import { readArchive, projectFromArchive, offlineModel, offlineImageModel } from './archive.ts';
+import { readArchiveBlob, projectFromArchive, offlineModel, offlineImageModel } from './archive.ts';
+import { offlineUser } from './user.ts';
+import { offlineFonts } from './font-search.ts';
+import { uniqueAssetSuffix } from './asset-lookup.ts';
+import { decodeOfflineBase64 } from './base64.ts';
 
 declare const OFFLINE_BUILTINS: Record<string, string>;
 
@@ -22,18 +26,20 @@ let generation = 0;
 let media = new Map<string, { data: Uint8Array; type: string }>();
 let model = new Map<string, Uint8Array>();
 
-const decode = (encoded: string) => Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
-// Khaiii resolves its WASM from the script URL, so use a blob for the embedded script
-// and serve its resource requests from the offline bundle's in-memory files.
-(window as unknown as { __entropyKhaiiiScript: string }).__entropyKhaiiiScript = URL.createObjectURL(
-  new Blob([decode(OFFLINE_BUILTINS['khaiii/khaiii.js']!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }),
-);
-(window as unknown as { __entropyTensorFlowScript: string }).__entropyTensorFlowScript = URL.createObjectURL(
-  new Blob([decode(OFFLINE_BUILTINS['tensorflow/tf.min.js']!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }),
-);
-(window as unknown as { __entropySvmScript: string }).__entropySvmScript = URL.createObjectURL(
-  new Blob([decode(OFFLINE_BUILTINS['libsvm/libsvm.js']!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }),
-);
+const decode = decodeOfflineBase64;
+// Decode optional AI runtimes only when a work first needs them. The getter
+// keeps the existing local blob URL interface used by the browser hosts.
+function lazyScript(property: string, key: string): void {
+  let url: string | undefined;
+  Object.defineProperty(window, property, {
+    configurable: true,
+    get: () => url ??= URL.createObjectURL(new Blob([decode(OFFLINE_BUILTINS[key]!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' })),
+    set: (value: string | undefined) => { url = value; },
+  });
+}
+lazyScript('__entropyKhaiiiScript', 'khaiii/khaiii.js');
+lazyScript('__entropyTensorFlowScript', 'tensorflow/tf.min.js');
+lazyScript('__entropySvmScript', 'libsvm/libsvm.js');
 
 // The synthetic URLs keep file extensions for Pixi and remain unique across works.
 const originalFetch = window.fetch.bind(window);
@@ -63,7 +69,7 @@ const mime = (name: string) => {
 function builtin(name: string): Uint8Array | undefined {
   const match = /(?:^|\/)bower_components\/[^/]+\/(images\/(?:media\/[^/]+|_1x1\.png))$/.exec(name);
   const encoded = match && OFFLINE_BUILTINS[match[1]];
-  return encoded ? Uint8Array.from(atob(encoded), char => char.charCodeAt(0)) : undefined;
+  return encoded ? decode(encoded) : undefined;
 }
 
 function prepare(project: Record<string, unknown>, files: Map<string, Uint8Array>, id: number): string[] {
@@ -77,8 +83,7 @@ function prepare(project: Record<string, unknown>, files: Map<string, Uint8Array
     let clean = url.split(/[?#]/, 1)[0].replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
     try { clean = decodeURIComponent(clean); } catch { /* Preserve malformed escapes for an exact lookup. */ }
     const exact = files.get(clean);
-    const matches = exact ? [] : [...files.keys()].filter(name => clean.endsWith('/' + name));
-    const data = exact ?? (matches.length === 1 ? files.get(matches[0]) : undefined) ?? builtin(clean);
+    const data = exact ?? uniqueAssetSuffix(files, clean) ?? builtin(clean);
     const suffix = clean.split('/').at(-1) || 'asset';
     const next = new URL(`__entropy_media__/${id}/${index++}/${encodeURIComponent(suffix)}`, document.baseURI).href;
     if (data) media.set(next, { data, type: mime(suffix) });
@@ -113,7 +118,7 @@ async function open(file: File): Promise<void> {
   status.hidden = false;
   status.textContent = '작품 파일을 읽는 중…';
   try {
-    const entries = await readArchive(new Uint8Array(await file.arrayBuffer()));
+    const entries = await readArchiveBlob(file, signal);
     signal.throwIfAborted();
     const { project, files } = projectFromArchive(entries);
     const learning = project.learning as { type?: unknown; isActive?: unknown } | undefined;
@@ -124,13 +129,13 @@ async function open(file: File): Promise<void> {
     const missing = prepare(project, files, id);
     // Pixi draws text on canvas, so load the families used by the work before its first frame.
     const content = JSON.stringify(project).toLowerCase();
-    const fonts = [...document.fonts].filter(face => face.family === 'Nanum Gothic' || content.includes(face.family.toLowerCase()));
+    const fonts = offlineFonts([...document.fonts], content);
     await Promise.all(fonts.map(face => face.load()));
     signal.throwIfAborted();
     status.textContent = '실행기를 준비하는 중…';
     const loaded = await boot({
       project: project as unknown as NonNullable<BootOptions['project']>,
-      container: stage, signal, autoStart: false,
+      container: stage, signal, autoStart: false, user: offlineUser(window.location.search),
       onProgress: (done, total) => { if (id === generation) status.textContent = `모양과 소리 불러오는 중 ${done}/${total}`; },
     });
     signal.throwIfAborted();

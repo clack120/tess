@@ -38,6 +38,8 @@ jobs:
       - name: Set up Bun
         if: steps.gate.outputs.ready == 'true'
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
 
       - name: Install dependencies
         if: steps.gate.outputs.ready == 'true'
@@ -45,8 +47,8 @@ jobs:
 
       - name: Test with Bun
         if: steps.gate.outputs.ready == 'true'
-        # Player server tests can exceed the timeout on hosted runners.
-        run: bun run test:bun --path-ignore-patterns '**/player.test.ts'
+        # Isolate globals between files; player server tests can exceed hosted-runner timeouts.
+        run: bun run test:bun --isolate --path-ignore-patterns '**/player.test.ts'
 
       - name: Type-check
         if: steps.gate.outputs.ready == 'true'

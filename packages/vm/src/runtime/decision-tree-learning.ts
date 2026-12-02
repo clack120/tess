@@ -7,6 +7,19 @@ import cart from './ml-cart-bundle.mjs';
 interface TreeNode { splitColumn?: number; splitValue?: number; left?: TreeNode; right?: TreeNode; distribution?: number[][] }
 interface TreeData { model: { name?: string; root: TreeNode }; result: { valueMap: Record<string, unknown>; [key: string]: unknown } }
 
+// Entry's bundled matrix serializes its row buffers as keyed objects. Newer
+// ml-matrix adds toJSON(), so retain Entry's graph metadata representation.
+function entryGraph(node: Record<string, unknown>): Record<string, unknown> {
+  const graph = { ...node };
+  if (node.left) graph.left = entryGraph(node.left as Record<string, unknown>);
+  if (node.right) graph.right = entryGraph(node.right as Record<string, unknown>);
+  if (node.distribution) {
+    const matrix = node.distribution as { data: unknown; rows: number; columns: number };
+    graph.distribution = { data: matrix.data, rows: matrix.rows, columns: matrix.columns };
+  }
+  return graph;
+}
+
 // Entry uses ml-cart's classifier: left is strictly below the split and ties
 // in a leaf distribution select the first class.
 export function classifyTree(root: TreeNode, values: number[]): number {
@@ -34,6 +47,8 @@ export class DecisionTreeLearning {
   private options: Record<string, unknown>;
   private table: { id?: unknown; fieldsInfo?: unknown; fields?: unknown; select?: unknown };
   private trained = true;
+  private eager = false;
+  private ready = false;
   constructor(learning: Record<string, unknown>, fetcher: typeof fetch = (...args) => fetch(...args)) {
     this.learning = learning; this.fetcher = fetcher;
     this.result = learning.result as Record<string, unknown> | undefined;
@@ -44,6 +59,10 @@ export class DecisionTreeLearning {
   }
 
   isTrained(): boolean { return this.trained; }
+  preload(): void {
+    this.eager = true;
+    void this.load().catch(error => console.warn('[entropy] AI 결정 트리 모델을 불러오지 못했습니다:', error));
+  }
   setOption(name: unknown, value: number): void { this.options[String(name)] = value; }
   // Entry resets metadata and options on stop, but retains the current tree.
   reset(): void { this.trained = true; this.result = this.originalResult; this.options = { ...this.originalOptions }; }
@@ -89,12 +108,14 @@ export class DecisionTreeLearning {
     precision /= count; recall /= count;
     const round = (n: number) => parseFloat(n.toFixed(2));
     const valueMap = Object.fromEntries(Object.entries(labels).map(([key, value]) => [String(value), key]));
-    const graphData = classifier.toJSON().root;
-    const root = JSON.parse(JSON.stringify(graphData)) as TreeNode;
+    const rawRoot = classifier.toJSON().root;
+    const graphData = entryGraph(rawRoot);
+    const root = JSON.parse(JSON.stringify(rawRoot)) as TreeNode;
     const result = { graphData, select, fields: this.table.fields, confusionMatrix: confusion,
       accuracy: round(correct / total), f1: round(2 / (1 / precision + 1 / recall)), valueMap,
       precision: round(precision), recall: round(recall) };
     this.pending = Promise.resolve({ model: { root }, result });
+    this.ready = true;
     this.result = result;
     this.trained = true;
   }
@@ -107,8 +128,9 @@ export class DecisionTreeLearning {
         if (!response.ok) throw new Error(`AI 학습 모델을 불러오지 못했습니다 (${response.status}).`);
         const data = await response.json() as TreeData;
         if (!data?.model?.root || !data.result?.valueMap) throw new Error('AI 결정 트리 모델 형식이 올바르지 않습니다.');
-        this.result = data.result;
+        this.result = { ...data.result, graphData: data.model.root };
         this.pending = Promise.resolve(data);
+        this.ready = true;
         return data;
       }).catch(error => { if (this.pending === loading) this.pending = null; throw error; });
       this.pending = loading;
@@ -116,6 +138,7 @@ export class DecisionTreeLearning {
     return this.pending;
   }
   async predict(values: number[]): Promise<unknown> {
+    if (this.eager && !this.ready) throw new Error('AI 결정 트리 모델을 아직 사용할 수 없습니다.');
     const data = await this.load();
     return data.result.valueMap[String(classifyTree(data.model.root, values) + 1)];
   }

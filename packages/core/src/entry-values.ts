@@ -153,6 +153,21 @@ function decimalParts(value: number): [bigint, number] {
   return result;
 }
 
+// These decimal powers occur in the normal input range. Larger exponents keep
+// the exact general path without growing a cache for unusual inputs.
+const BIG_TENS = Array.from({ length: 33 }, (_, i) => 10n ** BigInt(i));
+const bigTen = (exponent: number): bigint => BIG_TENS[exponent] ?? 10n ** BigInt(exponent);
+
+// If both the coefficient and 10^|exponent| are exact doubles, IEEE arithmetic
+// rounds the same exact decimal rational as Number's decimal string parser.
+function decimalNumber(coefficient: bigint, exponent: number): number {
+  if (exponent >= -15 && exponent <= 15 && coefficient >= -9007199254740991n && coefficient <= 9007199254740991n) {
+    const n = Number(coefficient);
+    return exponent < 0 ? n / TENS[-exponent]! : n * TENS[exponent]!;
+  }
+  return Number(`${coefficient}e${exponent}`);
+}
+
 function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'div'): number {
   const result = op === 'add' ? a + b : op === 'sub' ? a - b : op === 'mul' ? a * b : a / b;
   if (!Number.isFinite(a) || !Number.isFinite(b) || (op === 'div' && b === 0)) return result;
@@ -162,12 +177,12 @@ function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'di
   if ((op === 'mul' && (a === 0 || b === 0)) || (op === 'div' && a === 0)) return result;
   const [left, leftExp] = decimalParts(a);
   const [right, rightExp] = decimalParts(b);
-  if (op === 'mul') return Number(`${left * right}e${leftExp + rightExp}`);
+  if (op === 'mul') return decimalNumber(left * right, leftExp + rightExp);
   if (op === 'div') {
     // BigNumber uses 20 decimal places, rounding halfway away from zero.
     const shift = leftExp - rightExp + MAX_DECIMALS;
-    const numerator = shift >= 0 ? left * 10n ** BigInt(shift) : left;
-    const denominator = shift < 0 ? right * 10n ** BigInt(-shift) : right;
+    const numerator = shift >= 0 ? left * bigTen(shift) : left;
+    const denominator = shift < 0 ? right * bigTen(-shift) : right;
     let quotient = numerator / denominator;
     const remainder = numerator % denominator;
     const magnitude = (n: bigint) => n < 0n ? -n : n;
@@ -175,12 +190,12 @@ function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'di
       quotient += (numerator < 0n) !== (denominator < 0n) ? -1n : 1n;
     }
     if (quotient === 0n && (a < 0) !== (b < 0)) return -0;
-    return Number(`${quotient}e-${MAX_DECIMALS}`);
+    return decimalNumber(quotient, -MAX_DECIMALS);
   }
   const exponent = Math.min(leftExp, rightExp);
-  const l = left * 10n ** BigInt(leftExp - exponent);
-  const r = right * 10n ** BigInt(rightExp - exponent);
-  return Number(`${op === 'add' ? l + r : l - r}e${exponent}`);
+  const l = left * bigTen(leftExp - exponent);
+  const r = right * bigTen(rightExp - exponent);
+  return decimalNumber(op === 'add' ? l + r : l - r, exponent);
 }
 
 export function addNum(a: number, b: number): number { return decimalArithmetic(a, b, 'add'); }
@@ -273,6 +288,12 @@ export function clamp(value: number, min: number, max: number): number {
 
 // Entry's decimal modulo keeps the divisor's sign.
 export function mod(value: number, divisor: number): number {
+  // For a positive value already below an integer divisor, Entry's 64-digit
+  // decimal mod/add/mod is exact in this range: an IEEE double has at most 17
+  // significant decimal digits, leaving ample room below the 64-digit limit.
+  // This is the common direction-normalization path during animation.
+  if (value >= 1e-30 && value < divisor && divisor <= 1e12 && Number.isSafeInteger(divisor)) return value;
+  if (value === 0 && divisor > 0 && Number.isFinite(divisor)) return 0;
   const r = ((value % divisor) + divisor) % divisor;
   if (!Number.isFinite(value) || !Number.isFinite(divisor) || divisor <= 0) return r;
   if (Number.isSafeInteger(value) && Number.isSafeInteger(divisor)

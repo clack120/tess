@@ -1010,7 +1010,9 @@ function objectPropertyLines(object: RawEntity, isText: boolean, indentLevel: nu
   }
 
   if (isText) {
-    if (object.text) lines.push(`${pad}text_content = ${entropyString(object.text)}`);
+    // Match Entry's initial text selection even when the two saved fields differ.
+    const text = entity.text || object.text || object.name;
+    if (text) lines.push(`${pad}text_content = ${entropyString(text)}`);
     const font = parseFont(entity.font);
     // If Entry could not read fontSize, recover the canvas fallback from the font string.
     const fontSize = entity.fontSize || font.size;

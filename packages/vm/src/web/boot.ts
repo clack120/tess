@@ -19,6 +19,7 @@ import { BrowserVideoInput } from './video-input.ts';
 import { createImageHost } from './image-host.ts';
 import { RegressionLearning } from './regression-learning.ts';
 import { SvmLearning } from './svm-learning.ts';
+import { entryDeviceEnvironment } from './device.ts';
 
 export interface BootOptions {
   // Image inference requires a host that owns the model and existing video.
@@ -276,8 +277,7 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
       document.removeEventListener('visibilitychange', visibleAudio);
       window.removeEventListener('focus', unlockAudio);
     });
-    const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-    const deviceType = /Mobi|Android/i.test(navigator.userAgent) ? 'mobile' : 'desktop';
+    const { touch, deviceType } = entryDeviceEnvironment(navigator.userAgent, window, navigator);
     // The microphone opens only when a speech block first runs.
     const speechInput = new BrowserSpeechInput(options.speechServer);
     cleanups.push(() => speechInput.close());
@@ -337,6 +337,7 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
       ownedRegression = next.learning?.type === 'regression' && next.learning.isActive !== false ? new RegressionLearning(next.learning) : null;
       vm.regressionLearning = ownedRegression;
       ownedSvm = next.learning?.type === 'svm' && next.learning.isActive !== false ? new SvmLearning(next.learning) : null;
+      if (ownedSvm) { await wait(ownedSvm.whenEngineReady()); checkLoad(); }
       vm.svmLearning = ownedSvm;
       ownedLogistic = next.learning?.type === 'logisticRegression' && next.learning.isActive !== false ? new LogisticLearning(next.learning) : null;
       vm.logisticLearning = ownedLogistic;

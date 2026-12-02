@@ -16,6 +16,9 @@ export interface CompileInput {
   clusterTraining?: boolean;
   numberTraining?: boolean;
   decisionTreeTraining?: boolean;
+  regressionTraining?: boolean;
+  logisticTraining?: boolean;
+  svmTraining?: boolean;
   objects: Array<{ id: string; scene?: string; script: string | RawBlock[][] }>;
   // sharedList marks lists no object owns; generated code then reads them without an entity lookup.
   variables: Array<{ id: string; variableType?: string; sharedList?: boolean }>;
@@ -577,7 +580,7 @@ export class Codegen {
       case 'flip_y':
         return line('e.setScaleX(-e.getScaleX());');
       case 'change_object_index':
-        return line(`O.changeObjectIndex(e, ${this.field(p[0])});`);
+        return line(`O.changeObjectIndex(e, ${this.field(p[0] ?? 'FRONT')});`);
 
       case 'wait_second':
         return line(`yield* O.waitSecond(${this.num(p[0])});`);
@@ -681,11 +684,24 @@ export class Codegen {
       case 'set_number_learning_option_k':
         return line(`yield* O.numberOption(parseInt(${this.num(p[0])}, 10));`);
       case 'set_decisiontree_option':
-        return line(`O.decisionTreeOption(${this.field(p[0])}, parseFloat(${this.num(p[1])}));`);
+        return line(`O.decisionTreeOption(${literal(p[0] ?? null)}, parseFloat(${this.num(p[1])}));`);
+      case 'set_svm_option':
+        return line(`O.svmOption(${literal(p[0] ?? null)}, parseFloat(${this.num(p[1])}));`);
+      case 'set_logistic_regression_option':
+        return line(`O.logisticOption(${literal(p[0] ?? null)}, parseFloat(${this.num(p[1])}));`);
+      case 'set_logistic_regression_optimizer':
+        return line(`O.logisticOption('optimizer', ${literal(p[0] ?? null)});`);
+      case 'set_kernel_linear':
+        return line('yield* O.svmLinear();');
+      case 'set_kernel_option':
+        return line(`O.svmKernel(${literal(p[0] ?? null)}, ${literal(p[1] ?? null)}, parseFloat(${this.num(p[2])}));`);
       case 'retrain_model':
         if (this.input.clusterTraining) return line('yield* O.clusterTrain();');
         if (this.input.numberTraining) return line('yield* O.numberTrain();');
         if (this.input.decisionTreeTraining) return line('yield* O.decisionTreeTrain();');
+        if (this.input.regressionTraining) return line('yield* O.regressionTrain();');
+        if (this.input.logisticTraining) return line('yield* O.logisticTrain();');
+        if (this.input.svmTraining) return line('yield* O.svmTrain();');
         {
           this.note(block.type);
           return line(comment(block.type));
@@ -707,7 +723,7 @@ export class Codegen {
       case 'timed_speech_to_text_convert':
         return line(`yield* O.speechToText(${this.field(p[1])}, ${this.num(p[0])});`);
       case 'set_visible_speech_to_text':
-        return line(`O.showSpeechText(${this.field(p[0])} === 'SHOW');`);
+        return line(`O.showSpeechText(${this.field(p[0] ?? 'SHOW')} === 'SHOW');`);
       case 'set_func_variable':
         return line(`O.setLocalVariable(L, ${this.funcVarKey(p[0])}, ${this.raw(p[1])});`);
 
@@ -720,7 +736,7 @@ export class Codegen {
       case 'text_flush':
         return line("e.setText('');");
       case 'text_change_effect':
-        return line(`O.textEffect(e, ${this.field(p[0])}, ${this.field(p[1])});`);
+        return line(`O.textEffect(e, ${this.field(p[0] ?? 'strike')}, ${this.field(p[1] ?? 'on')});`);
       case 'text_change_font':
         return line(`O.textFont(e, ${this.field(p[0])});`);
       case 'text_change_font_color':
@@ -823,13 +839,13 @@ export class Codegen {
         return line(`yield* O.speakWait(e, ${this.str(p[0])});`);
       case 'set_tts_property':
         return line(
-          `O.setVoice(e, ${this.field(p[0])}, ${this.field(p[1])}, ${this.field(p[2])});`,
+          `O.setVoice(e, ${this.field(p[0] ?? 'kyuri')}, ${this.field(p[1] ?? '0')}, ${this.field(p[2] ?? '0')});`,
         );
 
       case 'choose_project_timer_action':
-        return line(`O.timerAction(${this.field(p[1])});`);
+        return line(`O.timerAction(${literal(p[1] ?? 'START')});`);
       case 'set_visible_project_timer':
-        return line(`O.showTimer(${this.field(p[1])} === 'SHOW');`);
+        return line(`O.showTimer(${literal(p[1] ?? 'HIDE')} === 'SHOW');`);
 
       default:
         if (block.type.startsWith('func_')) {

@@ -271,7 +271,7 @@ function fileFor(out: string | undefined, name: string, suffix: string, both: bo
 }
 
 function emit(loaded: Loaded): number {
-  const vm = new Vm({ renderer: null, audio: null });
+  const vm = new Vm({ renderer: null, audio: null, preloadLearning: false });
   vm.load(loaded.project as never);
   process.stdout.write(vm.compiledSource(loaded.project as never));
   return 0;
@@ -282,6 +282,7 @@ function check(loaded: Loaded, options: Options): number {
     renderer: null,
     audio: null,
     kernel: options.kernel,
+    preloadLearning: false,
   });
   vm.load(loaded.project as never);
   const plan = vm.kernelPlan;

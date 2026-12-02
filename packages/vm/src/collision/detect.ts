@@ -132,6 +132,7 @@ export class CollisionSystem {
   // Invalidate collision results every tick.
   private frame = 0;
   private readonly memo = new Map<string, boolean>();
+  private maskLookups = 0;
 
   constructor(
     masks: MaskStore,
@@ -149,6 +150,7 @@ export class CollisionSystem {
   }
 
   private maskOf(entity: Entity): AlphaMask | null {
+    this.maskLookups += 1;
     const picture = entity.picture;
     if (!picture) {
       return null;
@@ -161,29 +163,30 @@ export class CollisionSystem {
   }
 
   touchingEntity(a: Entity, b: Entity, threshold: number): boolean {
-    if (a === b) {
-      return false;
-    }
+    return this.touchingEntityWithBounds(a, b, threshold);
+  }
+
+  private touchingEntityWithBounds(a: Entity, b: Entity, threshold: number, sourceBounds?: Rect): boolean {
     const key = `${a.id}|${b.id}|${a.version}|${b.version}|${threshold}`;
     const cached = this.memo.get(key);
     if (cached !== undefined) {
       return cached;
     }
-    const result = this.computeEntity(a, b, threshold);
+    const result = this.computeEntity(a, b, threshold, sourceBounds);
     this.memo.set(key, result);
     return result;
   }
 
-  private computeEntity(a: Entity, b: Entity, threshold: number): boolean {
-    entityBounds(a, boundsA);
+  private computeEntity(a: Entity, b: Entity, threshold: number, sourceBounds?: Rect): boolean {
+    const aBounds = sourceBounds ?? entityBounds(a, boundsA);
     entityBounds(b, boundsB);
     if (a.type === 'textBox' || b.type === 'textBox') {
-      return rectsOverlap(boundsA, boundsB);
+      return rectsOverlap(aBounds, boundsB);
     }
-    if (!closeEnough(boundsA, boundsB)) {
+    if (!closeEnough(aBounds, boundsB)) {
       return false;
     }
-    const rect = intersect(boundsA, boundsB, intersection);
+    const rect = intersect(aBounds, boundsB, intersection);
     if (!rect || rect.width < 1 || rect.height < 1) {
       return false;
     }
@@ -200,16 +203,44 @@ export class CollisionSystem {
       return false;
     }
     const own = target.entity;
-    if (own !== a && own.visible && this.touchingEntity(a, own, threshold)) {
+    const clones = target.clones;
+    if (clones.length === 0) {
+      return (own.visible || a.type === 'textBox' || own.type === 'textBox')
+        && this.touchingEntity(a, own, threshold);
+    }
+    // A target may have many clones. Its source bounds stay the same during a
+    // query, so calculate them once rather than once for every candidate.
+    const sourceBounds: Rect = { x: 0, y: 0, width: 0, height: 0 };
+    let sourceVersion = -1;
+    let sourceStageWidth = NaN;
+    let sourceStageHeight = NaN;
+    let sourceStageScale = NaN;
+    const touching = (candidate: Entity): boolean => {
+      if (sourceVersion !== a.version || sourceStageWidth !== stage.worldWidth || sourceStageHeight !== stage.worldHeight || sourceStageScale !== stage.scale) {
+        entityBounds(a, sourceBounds);
+        sourceVersion = a.version;
+        sourceStageWidth = stage.worldWidth;
+        sourceStageHeight = stage.worldHeight;
+        sourceStageScale = stage.scale;
+      }
+      const lookups = this.maskLookups;
+      const hit = this.touchingEntityWithBounds(a, candidate, threshold, sourceBounds);
+      // A user-provided mask loader can mutate entity state synchronously.
+      if (lookups !== this.maskLookups) sourceVersion = -1;
+      return hit;
+    };
+    // Entry tests the target's bounds even when it is hidden if either side is text.
+    // A target can also be the calling entity itself.
+    if ((own.visible || a.type === 'textBox' || own.type === 'textBox')
+        && touching(own)) {
       return true;
     }
-    const clones = target.clones;
     for (let i = 0; i < clones.length; i += 1) {
       const clone = clones[i]!;
-      if (clone === a || !clone.visible) {
+      if (!clone.visible) {
         continue;
       }
-      if (this.touchingEntity(a, clone, threshold)) {
+      if (touching(clone)) {
         return true;
       }
     }

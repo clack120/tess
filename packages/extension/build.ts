@@ -8,6 +8,7 @@ import { stripTypes } from '@entropy/core/strip-types';
 import { coreExport } from '@entropy/core/node-exports';
 import { fileURLToPath } from 'node:url';
 import { icon } from './icons.ts';
+import { uaParserModule } from '../vm/src/node/ua-parser.ts';
 import { crxIdText, packCrx, publicKeyOf, signingKey, zipDirectory } from './pack.ts';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -23,6 +24,7 @@ const VM_OUT = path.join(VENDOR, 'entropy');
 const CORE_OUT = path.join(VENDOR, 'core');
 const PIXI_OUT = path.join(VENDOR, 'pixi.mjs');
 const DEXIE_OUT = path.join(VENDOR, 'dexie.mjs');
+const UA_OUT = path.join(VENDOR, 'ua-parser.mjs');
 
 const ZIP = path.join(STAGING, 'entropy-extension.zip');
 const CRX = path.join(ROOT, 'entropy-extension.crx');
@@ -34,16 +36,20 @@ const MODULE_ENTRIES = ['page/main.ts', 'page/native-cache.ts', 'page/editor.ts'
 const CLASSIC_ENTRIES = ['content.ts', 'native-content.ts'];
 const ICON_SIZES = [16, 32, 48, 128];
 
-const RELATIVE_IMPORT = /(['"])(\.\.?\/[^'"]*\.ts)\1/g;
+const RELATIVE_IMPORT = /(['"])(\.\.?\/[^'"]*\.(?:ts|mjs))\1/g;
 // Match only import specifiers so string values such as a format name stay untouched.
 const PIXI_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*)(['"])pixi\.js\2/g;
+const UA_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*)(['"])ua-parser-js\2/g;
 const DEXIE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*)(['"])dexie\2/g;
 const IMPORT_STATEMENT = /^import\s[\s\S]*?from\s*['"][^'"]*['"];?[^\S\n]*$/gm;
 const BARE_IMPORT = /^import\s*['"][^'"]*['"];?[^\S\n]*$/gm;
 const EXPORT_KEYWORD = /^export\s+(?=(?:const|let|var|function|class|async)\b)/gm;
 const LEFTOVER_MODULE = /^\s*(?:import|export)\b/m;
 
-const read = (file: string) => stripTypes(fs.readFileSync(file, 'utf-8'));
+const read = (file: string) => {
+  const source = fs.readFileSync(file, 'utf-8');
+  return file.endsWith('.ts') ? stripTypes(source) : source;
+};
 
 function outputFor(file: string): string {
   const roots = [
@@ -91,7 +97,8 @@ function emitModule(file: string): string[] {
       return `${quote}${link(out, outputFor(target))}${quote}`;
     })
     .replace(PIXI_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, PIXI_OUT)}${quote}`)
-    .replace(DEXIE_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, DEXIE_OUT)}${quote}`);
+    .replace(DEXIE_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, DEXIE_OUT)}${quote}`)
+    .replace(UA_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, UA_OUT)}${quote}`);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, code);
   return found;
@@ -229,7 +236,8 @@ function copyVendor(from: string, name: string, inside: string, out: string): vo
   const code = fs.readFileSync(source, 'utf-8')
     .replace(/\n?\/\/# sourceMappingURL=.*$/, '\n')
     // Rewrite bare library imports because the browser cannot resolve package names here.
-    .replace(DEXIE_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, DEXIE_OUT)}${quote}`);
+    .replace(DEXIE_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, DEXIE_OUT)}${quote}`)
+    .replace(UA_IMPORT, (_match, lead: string, quote: string) => `${lead}${quote}${link(out, UA_OUT)}${quote}`);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, code);
 }
@@ -306,6 +314,8 @@ function buildUserscript(): number {
   code = `${code.slice(0, end)}\nwindow.__entropyCompressedAssets=${JSON.stringify(embedded)};${code.slice(end)}`;
   const svmLicense = fs.readFileSync(path.join(packageDir(path.join(ROOT, '../vm/package.json'), 'libsvm-js'), 'LICENSE'), 'utf8');
   code += `\n/* libsvm-js license:\n${svmLicense.replaceAll('*/', '* /')}\n*/\n`;
+  const uaLicense = fs.readFileSync(path.join(packageDir(path.join(ROOT, '../vm/package.json'), 'ua-parser-js'), 'license.md'), 'utf8');
+  code += `\n/* UAParser.js license:\n${uaLicense.replaceAll('*/', '* /')}\n*/\n`;
   const fflateLicense = fs.readFileSync(path.join(packageDir(path.join(ROOT, 'package.json'), 'fflate'), 'LICENSE'), 'utf8');
   code += `\n/* fflate license:\n${fflateLicense.replaceAll('*/', '* /')}\n*/\n`;
   fs.writeFileSync(USERSCRIPT, code);
@@ -337,6 +347,7 @@ copyVendor(
   'dist/modern/dexie.min.mjs',
   DEXIE_OUT,
 );
+fs.writeFileSync(UA_OUT, uaParserModule());
 const khaiiiPackage = packageDir(path.join(ROOT, '../vm/package.json'), 'khaiii');
 copy(path.join(khaiiiPackage, 'dist'), path.join(VM_OUT, 'khaiii'));
 copy(path.join(khaiiiPackage, 'LICENSE'), path.join(DIST, 'licenses', 'khaiii-Apache-2.0.txt'));
