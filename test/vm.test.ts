@@ -876,6 +876,16 @@ test('stamp captures colour effects at the time it is created', () => {
     hsv: entity.stamps[0]!.hsv }, { brightness: 35, hue: 60, hsv: 20 });
 });
 
+test('stamp captures visibility when created, independently of later changes', () => {
+  const vm = runVm('object "actor":\nend');
+  const entity = vm.targets[0]!.entity;
+  entity.setVisible(false);
+  vm.ops.stamp(entity);
+  entity.setVisible(true);
+  vm.ops.stamp(entity);
+  assert.deepEqual(entity.stamps.map(stamp => stamp.visible), [false, true]);
+});
+
 test('붓과 채우기 층은 작품이 먼저 집어 든 순서대로 쌓인다', () => {
   // Pen layers follow first-use order, so later fills must not be buried under earlier strokes.
   const first = runVm(wrap('start draw\nstart fill'));

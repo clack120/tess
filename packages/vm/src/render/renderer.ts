@@ -2152,6 +2152,7 @@ export class PixiRenderer implements Renderer {
     sprite.position.set(mark.x, -mark.y);
     sprite.rotation = (mark.rotation * Math.PI) / 180;
     sprite.alpha = mark.alpha;
+    sprite.visible = mark.visible;
     const matrices = effectMatrices(mark.brightness, mark.hsv, mark.hue);
     if (matrices.length) {
       const filters = matrices.map(matrix => {

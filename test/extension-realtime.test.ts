@@ -475,8 +475,24 @@ test('clone realtime list reads follow changes from the shared cloud list', asyn
   vm.start(); vm.tick();
   const clone = vm.targets[0]!.clones[0]!;
   socket.event('action', { seq: 11, id: 'l', variableType: 'list', type: 'append', key: 'remote', data: 'remote' });
+  assert.equal(vm.ops.listIncludes(clone, 0, 'remote'), true, 'membership reads the current cloud list before any other list operation');
+  assert.deepEqual(clone.localVars![0]!.array, [], 'membership does not replace the clone local fallback');
   assert.equal(vm.ops.listLength(clone, 0), 1);
   assert.equal(vm.ops.listValue(clone, 0, 1), 'remote');
+  assert.equal(vm.ops.listValue(clone, 0, 'LAST'), 'remote');
+  assert.throws(() => vm.ops.listValue(clone, 0, 2), (error: any) => error.inputs?.length?.value === 1,
+    'invalid item reports the shared list length, not the local fallback length');
+  assert.deepEqual(clone.localVars![0]!.array, [], 'length and item reads also preserve the local fallback');
+  socket.event('action', { seq: 12, id: 'l', variableType: 'list', type: 'append', key: 'number', data: 42 });
+  assert.equal(vm.ops.listIncludes(clone, 0, '42'), true, 'membership converts shared values as Entry does');
+  socket.event('action', { seq: 13, id: 'l', variableType: 'list', type: 'append', key: 'boolean', data: false });
+  assert.equal(vm.ops.listIncludes(clone, 0, 'false'), true);
+  socket.event('action', { seq: 14, id: 'l', variableType: 'list', type: 'append', key: 'null', data: null });
+  assert.throws(() => vm.ops.listIncludes(clone, 0, 'null'), TypeError);
+  stub(t, cloud, 'read', () => undefined);
+  assert.equal(vm.ops.listLength(clone, 0), 0, 'a missing shared value falls back to the unchanged clone list');
+  assert.equal(vm.ops.listIncludes(clone, 0, 'remote'), false);
+  assert.throws(() => vm.ops.listValue(clone, 0, 1));
   vm.forceStop();
 });
 

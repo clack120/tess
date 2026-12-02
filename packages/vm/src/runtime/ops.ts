@@ -192,21 +192,26 @@ export function createOps(vm: Vm) {
     return target;
   }
 
-  function listVariable(entity: Entity, index: number, blockType: string): Variable {
+  function listVariable(entity: Entity, index: number, blockType: string, syncClone = true): Variable {
     const list = variable(entity, index);
     if (!list?.isList) {
       throw new RuntimeBlockError('리스트를 찾을 수 없습니다', blockType, { list: list?.name ?? index }, 'missing_list');
     }
-    if (entity.isClone && list.isRealTime) {
+    if (syncClone && entity.isClone && list.isRealTime) {
       const saved = vm.realtimeValue(list);
       if (Array.isArray(saved)) list.array = saved.map(item => ({ data: item.data }));
     }
     return list;
   }
 
-  function listError(blockType: string, list: Variable, inputs: Record<string, unknown>): never {
-    throw new RuntimeBlockError(`리스트 항목 위치가 올바르지 않습니다 (항목 수 ${list.array.length})`,
-      blockType, { list: list.name, length: list.array.length, ...inputs }, 'list_index');
+  function listArray(list: Variable): Variable['array'] {
+    const shared = list.isList && list.isRealTime ? vm.realtimeValue(list) : undefined;
+    return Array.isArray(shared) ? shared : list.array;
+  }
+
+  function listError(blockType: string, list: Variable, inputs: Record<string, unknown>, length = list.array.length): never {
+    throw new RuntimeBlockError(`리스트 항목 위치가 올바르지 않습니다 (항목 수 ${length})`,
+      blockType, { list: list.name, length, ...inputs }, 'list_index');
   }
 
   function tableAt(index: TableRef) {
@@ -237,17 +242,17 @@ export function createOps(vm: Vm) {
   }
 
   // Resolve the three list index keywords before numeric index conversion.
-  function listIndex(raw: unknown, list: Variable): number {
+  function listIndex(raw: unknown, length: number): number {
     if (typeof raw === 'number') return raw;
     if (typeof raw === 'string') {
       if (raw === 'FIRST') {
         return 1;
       }
       if (raw === 'LAST') {
-        return list.array.length;
+        return length;
       }
       if (raw === 'RANDOM') {
-        return Math.floor(Math.random() * list.array.length) + 1;
+        return Math.floor(Math.random() * length) + 1;
       }
     }
     return cast.isNumber(raw) ? Number(raw) : NaN;
@@ -838,19 +843,20 @@ export function createOps(vm: Vm) {
     },
 
     listValue(entity: Entity, index: number, raw: unknown): string | number | boolean {
-      return ops.listItem(listVariable(entity, index, 'value_of_index_from_list'), raw);
+      return ops.listItem(listVariable(entity, index, 'value_of_index_from_list', false), raw);
     },
 
     listItem(list: Variable, raw: unknown): string | number | boolean {
-      const at = listIndex(raw, list);
-      if (!Number.isInteger(at) || at < 1 || at > list.array.length || !list.array[at - 1]) {
-        listError('value_of_index_from_list', list, { index: raw, resolvedIndex: at });
+      const items = listArray(list);
+      const at = listIndex(raw, items.length);
+      if (!Number.isInteger(at) || at < 1 || at > items.length || !items[at - 1]) {
+        listError('value_of_index_from_list', list, { index: raw, resolvedIndex: at }, items.length);
       }
-      return list.array[at - 1]!.data;
+      return items[at - 1]!.data;
     },
 
     listLength(entity: Entity, index: number): number {
-      return listVariable(entity, index, 'length_of_list').array.length;
+      return listArray(listVariable(entity, index, 'length_of_list', false)).length;
     },
 
     listIncludes(entity: Entity, index: number, data: string): boolean {
@@ -858,7 +864,9 @@ export function createOps(vm: Vm) {
       if (!list) {
         return false;
       }
-      for (const item of list.array) {
+      // Entry's getArray reads the shared realtime value without replacing a
+      // clone's local fallback array. Missing/non-list inputs keep their path.
+      for (const item of listArray(list)) {
         // Entry calls the item's own toString; null and undefined stop the
         // script instead of becoming the literal strings "null"/"undefined".
         if (item.data.toString() === data) {
@@ -1500,6 +1508,7 @@ export function createOps(vm: Vm) {
     stamp(entity: Entity): void {
       entity.stamps.push({
         picture: entity.picture,
+        visible: entity.visible,
         x: entity.x,
         y: entity.y,
         regX: entity.regX,

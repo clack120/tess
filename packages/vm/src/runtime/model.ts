@@ -463,6 +463,7 @@ export class Entity {
 
 export interface StampState {
   picture: Picture | null;
+  visible: boolean;
   x: number;
   y: number;
   regX: number;

@@ -68,7 +68,7 @@ test('stamp applies its captured colour filter and releases it on erase', () => 
   };
   const renderer = create();
   const picture = { id: 'p', dimension: { width: 10, height: 10 } };
-  const entity = { target: { sceneId: 's' }, stamps: [{ picture, x: 0, y: 0, regX: 0, regY: 0,
+  const entity = { target: { sceneId: 's' }, stamps: [{ picture, visible: false, x: 0, y: 0, regX: 0, regY: 0,
     scaleX: 1, scaleY: 1, rotation: 0, alpha: 1, brightness: 35, hue: 60, hsv: 0 }] };
   const view = { root: {}, stamps: [], brush: null, paint: null };
   const layer = { children: [], getChildIndex: () => -1, addChildAt() {} };
@@ -76,6 +76,7 @@ test('stamp applies its captured colour filter and releases it on erase', () => 
   renderer.textures.set('p', { width: 10, height: 10 });
   renderer.stamp(entity);
   const stamp = view.stamps[0] as any;
+  assert.equal(stamp.visible, false);
   assert.equal(stamp.filters.length, 2);
   assert.ok(stamp.__stampFilter.matrix.some((v: number, i: number) => v !== (i % 6 === 0 ? 1 : 0)));
   renderer.eraseAll(entity);
