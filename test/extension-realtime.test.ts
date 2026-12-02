@@ -496,6 +496,237 @@ test('clone realtime list reads follow changes from the shared cloud list', asyn
   vm.forceStop();
 });
 
+for (const kind of ['append', 'delete', 'insert', 'replace'] as const) {
+  for (const mode of ['success', 'reject', 'missing'] as const) {
+    test(`clone realtime list ${kind} retains its fallback through ${mode} ACK`, async () => {
+      let shared: Array<{ data: string }> | undefined;
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const store = { read: () => shared, write: () => {}, applyRealtime: () => new Promise<void>((yes, no) => { resolve = yes; reject = no; }) };
+      const vm = new Vm({ store, renderer: null, audio: null });
+      vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+        variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+        objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+      vm.start();
+      const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+      const local = clone.localVars![0]!;
+      shared = [{ data: 'shared' }];
+      const pending = (kind === 'append' ? vm.ops.listAppend(clone, 0, 'added', true)
+        : kind === 'delete' ? vm.ops.listRemove(clone, 0, 1, true)
+        : kind === 'insert' ? vm.ops.listInsert(clone, 0, 1, 'added', true)
+        : vm.ops.listReplace(clone, 0, 1, 'added', true))!;
+      assert.deepEqual(local.array.map(item => item.data), ['local'], 'pending write must not replace fallback');
+      const changed = kind === 'append' ? ['shared', 'added'] : kind === 'delete' ? [] : kind === 'insert' ? ['added', 'shared'] : ['added'];
+      if (mode === 'reject') { reject(new Error('refused')); await assert.rejects(pending, /refused/); }
+      else { shared = mode === 'missing' ? undefined : changed.map(data => ({ data })); resolve(); await pending; }
+      const fallback = kind === 'append' ? ['local', 'added'] : kind === 'delete' ? [] : kind === 'insert' ? ['added', 'local'] : ['added'];
+      assert.deepEqual(local.array.map(item => item.data), mode === 'reject' ? ['local'] : mode === 'missing' ? fallback : changed);
+      vm.forceStop();
+    });
+  }
+}
+
+test('a direct clone list edit survives an older realtime acknowledgement', async () => {
+  let shared: Array<{ data: string }> | undefined;
+  let resolve!: () => void;
+  const store = { read: () => shared, write: () => {}, applyRealtime: () => new Promise<void>(yes => { resolve = yes; }) };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start();
+  const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  shared = [{ data: 'shared' }];
+  const pending = vm.ops.listAppend(clone, 0, 'added', true)!;
+  clone.localVars![0]!.array[0]!.data = 'edited';
+  shared = [{ data: 'shared' }, { data: 'added' }]; resolve(); await pending;
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['edited']);
+  vm.forceStop();
+});
+
+test('realtime replacement rejects when a shorter fallback remains after the shared list disappears', async () => {
+  let shared: Array<{ data: string }> | undefined;
+  let resolve!: () => void;
+  const store = { read: () => shared, write: () => {}, applyRealtime: () => new Promise<void>(yes => { resolve = yes; }) };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start();
+  const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  shared = [{ data: 'one' }, { data: 'two' }];
+  const pending = vm.ops.listReplace(clone, 0, 2, 'new', true)!;
+  shared = undefined; resolve();
+  await assert.rejects(pending, TypeError);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['local']);
+  vm.forceStop();
+});
+
+test('reordered realtime list ACKs update a clone in server order', async t => {
+  const { cloud, socket } = await setup(t);
+  const vm = new Vm({ store: cloud, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  cloud.setChangeListener(id => vm.readStore(id));
+  vm.start();
+  const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  clone.localVars![0]!.array = [{ data: 'fallback' }];
+  const first = vm.ops.listAppend(clone, 0, 'first', true)!;
+  const second = vm.ops.listAppend(clone, 0, 'second', true)!;
+  socket.ack(1, true, { seq: 12, id: 'l', variableType: 'list', type: 'append', key: 'second', data: 'second' });
+  await Promise.resolve();
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['fallback']);
+  socket.ack(0, true, { seq: 11, id: 'l', variableType: 'list', type: 'append', key: 'first', data: 'first' });
+  await Promise.all([first, second]);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['first', 'second']);
+  vm.forceStop();
+});
+
+test('an unmodified realtime list ACK refreshes a clone fallback without applying the rejected write', async t => {
+  const { cloud, socket } = await setup(t);
+  const vm = new Vm({ store: cloud, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start(); const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  clone.localVars![0]!.array = [{ data: 'fallback' }];
+  const pending = vm.ops.listAppend(clone, 0, 'rejected', true)!;
+  socket.ack(0, false); await pending;
+  assert.deepEqual(clone.localVars![0]!.array, []);
+  vm.forceStop();
+});
+
+test('an acknowledged clone fallback retains Entry’s shared array reference', async () => {
+  let shared: Array<{ data: string }> | undefined;
+  let resolve!: () => void;
+  const store = { read: () => shared, write: () => {}, applyRealtime: () => new Promise<void>(yes => { resolve = yes; }) };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start(); const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  shared = [{ data: 'shared' }];
+  const pending = vm.ops.listAppend(clone, 0, 'added', true)!;
+  shared.push({ data: 'added' }); resolve(); await pending;
+  assert.equal(clone.localVars![0]!.array, shared);
+  shared.push({ data: 'later remote update' });
+  shared = undefined;
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['shared', 'added', 'later remote update']);
+  vm.forceStop();
+});
+
+test('an acknowledged root write falls back locally if the shared list disappears', async () => {
+  let shared: Array<{ data: string }> | undefined;
+  let resolve!: () => void;
+  const writes: unknown[] = [];
+  const store = { read: () => shared, write: (_id: string, value: unknown) => writes.push(value),
+    applyRealtime: () => new Promise<void>(yes => { resolve = yes; }) };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start(); shared = [{ data: 'shared' }];
+  const pending = vm.ops.listAppend(vm.targets[0]!.entity, 0, 'added', true)!;
+  shared = undefined; resolve(); await pending;
+  assert.deepEqual(vm.variables[0]!.array.map(item => item.data), ['local', 'added']);
+  vm.flushStore();
+  assert.deepEqual(writes, [], 'an acknowledged fallback must not be sent twice');
+  vm.forceStop();
+});
+
+test('clone list fallback survives disconnect and follows offline and reconnected writes', async t => {
+  const { cloud, socket } = await setup(t);
+  const vm = new Vm({ store: cloud, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  cloud.setChangeListener(id => vm.readStore(id));
+  vm.start(); const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  clone.localVars![0]!.array = [{ data: 'fallback' }];
+  const interrupted = vm.ops.listAppend(clone, 0, 'interrupted', true)!;
+  socket.close(); socket.onclose!();
+  await assert.rejects(interrupted, /connection closed/);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['fallback']);
+  await vm.ops.listAppend(clone, 0, 'offline', true);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['offline']);
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && (!(cloud as any).ws || (cloud as any).ws === socket); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const next = (cloud as any).ws as Socket;
+  assert.notEqual(next, socket);
+  next.event('welcome', { seq: 10, variables: [{ id: 'l', variableType: 'list', array: [{ key: 'server', data: 'server' }] }] });
+  await connecting;
+  assert.equal(vm.ops.listValue(clone, 0, 1), 'server');
+  const resumed = vm.ops.listAppend(clone, 0, 'resumed', true)!;
+  next.ack(0, true, { seq: 11, id: 'l', variableType: 'list', type: 'append', key: 'resumed', data: 'resumed' });
+  await resumed;
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['server', 'resumed']);
+  vm.forceStop();
+});
+
+test('unavailable realtime mappings keep clone writes local until the mapping is restored', async () => {
+  let available = false, shared = [{ data: 'server' }], resolve!: () => void, sends = 0;
+  const store = { read: () => shared, write: () => {}, canApplyRealtime: () => available,
+    applyRealtime: () => { sends++; return new Promise<void>(yes => { resolve = yes; }); } };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start(); const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  clone.localVars![0]!.array = [{ data: 'fallback' }];
+  assert.equal(vm.ops.listAppend(clone, 0, 'offline', true), undefined);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['fallback', 'offline']);
+  assert.equal(sends, 0);
+  available = true;
+  assert.equal(vm.ops.listValue(clone, 0, 1), 'server');
+  const pending = vm.ops.listAppend(clone, 0, 'resumed', true)!;
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['fallback', 'offline']);
+  shared = [{ data: 'server' }, { data: 'resumed' }]; resolve(); await pending;
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['server', 'resumed']);
+  assert.equal(sends, 1);
+  vm.forceStop();
+});
+
+test('a pending clone list ACK does not alter a replacement project', async () => {
+  let shared: Array<{ data: string }> | undefined;
+  let resolve!: () => void;
+  const store = { read: () => shared, write: () => {}, applyRealtime: () => new Promise<void>(yes => { resolve = yes; }) };
+  const project = { scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load(project as never); vm.start();
+  const clone = vm.addClone(vm.targets[0]!, vm.targets[0]!.entity)!;
+  shared = [{ data: 'shared' }];
+  const pending = vm.ops.listAppend(clone, 0, 'added', true)!;
+  vm.load(project as never);
+  const replacement = vm.variables[0]!;
+  replacement.array = [{ data: 'new project' }];
+  shared = [{ data: 'shared' }, { data: 'added' }]; resolve(); await pending;
+  assert.deepEqual(replacement.array.map(item => item.data), ['new project']);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['local']);
+  vm.forceStop();
+});
+
+test('a clone removed before an ACK still receives its acknowledged fallback', async () => {
+  let shared: Array<{ data: string }> | undefined;
+  let resolve!: () => void;
+  const store = { read: () => shared, write: () => {}, applyRealtime: () => new Promise<void>(yes => { resolve = yes; }) };
+  const vm = new Vm({ store, renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
+    variables: [{ id: 'l', name: 'l', object: 'o', variableType: 'list', array: [{ data: 'local' }], isRealTime: true }],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [] }] } as never);
+  vm.start(); const target = vm.targets[0]!;
+  const clone = vm.addClone(target, target.entity)!;
+  shared = [{ data: 'shared' }];
+  const pending = vm.ops.listAppend(clone, 0, 'added', true)!;
+  clone.removeClone();
+  shared = [{ data: 'shared' }, { data: 'added' }]; resolve(); await pending;
+  assert.equal(target.clones.length, 0);
+  assert.deepEqual(clone.localVars![0]!.array.map(item => item.data), ['shared', 'added']);
+  vm.forceStop();
+});
+
 test('two clones await their reordered realtime acknowledgements before continuing', async t => {
   const { cloud, socket } = await setup(t);
   const b = (id: string, type: string, params: unknown[] = []) => ({ id, type, params, statements: [] });

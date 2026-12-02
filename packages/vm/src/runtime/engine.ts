@@ -1190,6 +1190,26 @@ export class Vm implements Project {
           } else variable.setValue(operation.value);
           if (this.variables.includes(variable)) this.written.set(variable.id, JSON.stringify(operation.value));
           this.realtimeGuardUpdated(variable);
+        } else if (operation.type !== 'set' && variable.isList && !this.realtimeGuardChanged(variable)) {
+          // Entry only updates the list's local fallback after the server has
+          // accepted the operation. A clone keeps the shared array itself;
+          // if it disappeared, apply the acknowledged operation locally.
+          const shared = store.read(variable.id);
+          if (Array.isArray(shared)) {
+            if (variable !== root) {
+              variable.array = shared;
+              variable.touch();
+              this.realtimeGuardUpdated(variable);
+            }
+          } else {
+            if (operation.type === 'append') variable.array.push({ data: operation.data });
+            else if (operation.type === 'delete') variable.array.splice(operation.index, 1);
+            else if (operation.type === 'insert') variable.array.splice(operation.index, 0, { data: operation.data });
+            else variable.array[operation.index]!.data = operation.data;
+            variable.touch();
+            if (variable === root) this.written.set(variable.id, JSON.stringify(variable.array.map(item => ({ data: item.data }))));
+            this.realtimeGuardUpdated(variable);
+          }
         }
       }
     }).finally(release);

@@ -877,7 +877,7 @@ export function createOps(vm: Vm) {
     },
 
     listAppend(entity: Entity, index: number, value: unknown, realtime = false): Promise<void> | undefined {
-      const list = listVariable(entity, index, 'add_value_to_list');
+      const list = listVariable(entity, index, 'add_value_to_list', !realtime);
       const pending = realtime ? vm.applyRealtime(list, { type: 'append', data: value as string | number | boolean }) : undefined;
       if (pending) return pending;
       list.array.push({ data: value as string | number });
@@ -887,9 +887,10 @@ export function createOps(vm: Vm) {
     },
 
     listRemove(entity: Entity, index: number, raw: unknown, realtime = false): Promise<void> | undefined {
-      const list = listVariable(entity, index, 'remove_value_from_list');
-      if (!cast.isNumber(raw) || Number(raw) > list.array.length) {
-        listError('remove_value_from_list', list, { index: raw });
+      const list = listVariable(entity, index, 'remove_value_from_list', !realtime);
+      const length = (realtime ? listArray(list) : list.array).length;
+      if (!cast.isNumber(raw) || Number(raw) > length) {
+        listError('remove_value_from_list', list, { index: raw }, length);
       }
       const pending = realtime ? vm.applyRealtime(list, { type: 'delete', index: Number(raw) - 1 }) : undefined;
       if (pending) return pending;
@@ -900,9 +901,10 @@ export function createOps(vm: Vm) {
     },
 
     listInsert(entity: Entity, index: number, raw: unknown, value: unknown, realtime = false): Promise<void> | undefined {
-      const list = listVariable(entity, index, 'insert_value_to_list');
-      if (!cast.isNumber(raw) || Number(raw) === 0 || Number(raw) > list.array.length + 1) {
-        listError('insert_value_to_list', list, { index: raw, value });
+      const list = listVariable(entity, index, 'insert_value_to_list', !realtime);
+      const length = (realtime ? listArray(list) : list.array).length;
+      if (!cast.isNumber(raw) || Number(raw) === 0 || Number(raw) > length + 1) {
+        listError('insert_value_to_list', list, { index: raw, value }, length);
       }
       const pending = realtime ? vm.applyRealtime(list, { type: 'insert', index: Number(raw) - 1, data: value as string | number | boolean }) : undefined;
       if (pending) return pending;
@@ -913,13 +915,14 @@ export function createOps(vm: Vm) {
     },
 
     listReplace(entity: Entity, index: number, raw: unknown, value: unknown, realtime = false): Promise<void> | undefined {
-      return ops.listSet(listVariable(entity, index, 'change_value_list_index'), raw, value, realtime);
+      return ops.listSet(listVariable(entity, index, 'change_value_list_index', !realtime), raw, value, realtime);
     },
 
     listSet(list: Variable, raw: unknown, value: unknown, realtime = false): Promise<void> | undefined {
       const at = cast.isNumber(raw) ? Number(raw) : NaN;
-      if (!Number.isInteger(at) || at < 1 || at > list.array.length || !list.array[at - 1]) {
-        listError('change_value_list_index', list, { index: raw, value });
+      const items = realtime ? listArray(list) : list.array;
+      if (!Number.isInteger(at) || at < 1 || at > items.length || !items[at - 1]) {
+        listError('change_value_list_index', list, { index: raw, value }, items.length);
       }
       const pending = realtime ? vm.applyRealtime(list, { type: 'replace', index: at - 1, data: value as string | number | boolean }) : undefined;
       if (pending) return pending;
