@@ -252,7 +252,15 @@ export function verifyEntryProject(
     const owner = { pictures: resourceIds('pictures'), sounds: resourceIds('sounds') };
 
     if (object.objectType === 'sprite') {
-      if (checkReferences && object.selectedPictureId && !owner.pictures.has(object.selectedPictureId)) {
+      // Entry.getPicture accepts ID, name, or a one-based index, in that order.
+      const selected = object.selectedPictureId;
+      const pictures = Array.isArray(object.sprite?.pictures) ? object.sprite.pictures : [];
+      const selector = typeof selected === 'string' || typeof selected === 'number' ? String(selected).trim() : '';
+      const index = Number(selector);
+      const entryNumeric = /^-?\d+\.?\d*(?:[eE][+-]?\d+)?$/.test(selector) || /^0x/i.test(selector);
+      const found = owner.pictures.has(selector) || pictures.some((picture: AnyBlock) => picture?.name === selector)
+        || (entryNumeric && Number.isInteger(index) && index >= 1 && index <= pictures.length);
+      if (selected && !found) {
         add(`${label}: selectedPictureId 가 모양 목록에 없습니다.`);
       }
     } else if (typeof object.text !== 'string') {

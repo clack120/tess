@@ -9,6 +9,18 @@ import { loadProject, serveVm, Vm } from '@entropy/vm';
 
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><path d="M0 0h1v1H0z"/></svg>');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+test('saved costume selection resolves names and indices like Entry', () => {
+  const project = { scenes: [{ id: 's', name: 's' }], variables: [], messages: [], functions: [], tables: [],
+    objects: [{ id: 'o', name: 'o', scene: 's', objectType: 'sprite', script: '[]', entity: {},
+      sprite: { pictures: [{ id: 'a', name: 'first', dimension: { width: 1, height: 1 } },
+        { id: 'b', name: 'second', dimension: { width: 1, height: 1 } }], sounds: [] } }] };
+  for (const [selector, expected] of [['second', 'b'], ['2', 'b'], ['absent', null]] as const) {
+    const vm = new Vm({ renderer: null, audio: null });
+    vm.load({ ...project, objects: [{ ...project.objects[0], selectedPictureId: selector }] } as never);
+    assert.equal(vm.targets[0]!.entity.picture?.id ?? null, expected);
+  }
+});
 const media = { 'temp/image/original.svg': SVG, 'temp/image/original.png': PNG, 'temp/sound/original.wav': Buffer.from('original sound') };
 
 function project() {

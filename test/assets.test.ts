@@ -195,6 +195,14 @@ test('소리가 아닌/깨진 파일은 null 을 돌려준다 (makeAsset 이 1�
   assert.equal(audioDuration(Buffer.alloc(0), '.wav'), null);
 });
 
+test('Entry 렌더러가 32비트 정수로 바꾸는 모양 크기를 경고한다', () => {
+  const compile = (size: string) => compileProject(`object "o":\n costume c "x.png" size ${size}\nend`);
+  for (const size of ['0 2', '0.5 1', '2147483648 10']) {
+    assert.ok(compile(size).warnings.some(w => w.code === 'invalid-image-dimensions'), size);
+  }
+  assert.ok(!compile('1 2').warnings.some(w => w.code === 'invalid-image-dimensions'));
+});
+
 test('컴파일러는 for 를 안 적어도 소리 파일에서 길이를 재서 넣는다', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entropy-duration-'));
   fs.writeFileSync(path.join(dir, 'click.wav'), wavFixture(2.5));
@@ -211,7 +219,7 @@ end`;
   fs.writeFileSync(main, source);
 
   const result = compileProject(source, { path: main, assetDirs: [dir] });
-  assert.deepEqual(result.warnings, [], result.warnings.map((w) => w.message).join('\n'));
+  assert.ok(result.warnings.some((w) => w.code === 'missing-asset'));
   assert.equal(result.project!.objects[0].sprite.sounds[0].duration, 2.5);
 
   // Explicit dimensions take precedence when the asset file is not available yet.

@@ -59,7 +59,7 @@ interface Ink {
 // Ignore invalid colors like canvas does; keep alpha separately so eight-digit colors remain transparent.
 const colorCache = new Map<string, Ink | null>();
 
-type StampSprite = Sprite & { __baked?: string };
+type StampSprite = Sprite & { __baked?: string; __stampFilter?: ColorMatrixFilter };
 
 interface Baked {
   url: string;
@@ -1394,20 +1394,17 @@ export class PixiRenderer implements Renderer {
     }
 
     decoration.clear();
-    if (content && (entity.underLine || entity.strike) && ink && ink.alpha >= 0.001) {
-      const width = text.width;
-      const left = text.x - width * text.anchor.x;
-      const top = text.y - text.height * text.anchor.y;
-      const thickness = Math.max(1, entity.fontSize / 14);
-      if (entity.underLine) {
-        decoration
-          .rect(left, top + text.height - thickness, width, thickness)
-          .fill({ color: ink.color, alpha: ink.alpha });
-      }
-      if (entity.strike) {
-        decoration
-          .rect(left, top + text.height / 2 - thickness / 2, width, thickness)
-          .fill({ color: ink.color, alpha: ink.alpha });
+    // Entry's Canvas/EaselJS text renderer ignores underline and strike.
+    if (this.options.boost !== false && content && (entity.underLine || entity.strike) && ink && ink.alpha >= 0.001) {
+      const metrics = CanvasTextMetrics.measureText(content, style);
+      const left = text.x - metrics.maxLineWidth * anchorX;
+      const firstMiddle = this.firstLineMiddle(entity, view, style, baseline.canvasLineHeight);
+      for (let i = 0; i < metrics.lines.length; i++) {
+        const width = metrics.lineWidths[i] ?? 0;
+        const x = left + (metrics.maxLineWidth - width) * anchorX;
+        const y = firstMiddle + i * style.lineHeight;
+        if (entity.strike) decoration.rect(x, y, width, 1).fill({ color: ink.color, alpha: ink.alpha });
+        if (entity.underLine) decoration.rect(x, y + style.lineHeight * 0.4, width, 1).fill({ color: ink.color, alpha: ink.alpha });
       }
     }
     view.textVersion = entity.version;
@@ -1926,12 +1923,21 @@ export class PixiRenderer implements Renderer {
     sprite.position.set(mark.x, -mark.y);
     sprite.rotation = (mark.rotation * Math.PI) / 180;
     sprite.alpha = mark.alpha;
+    if (mark.brightness !== 0 || mark.hsv !== 0 || mark.hue !== 0) {
+      const filter = new ColorMatrixFilter({ resolution: 'inherit', antialias: 'inherit' });
+      filter.matrix = colorMatrix(mark.brightness, mark.hsv, mark.hue) as never;
+      sprite.filters = [filter];
+      sprite.__stampFilter = filter;
+    }
     const index = this.indexUnder(entity);
     layer.addChildAt(sprite, index < 0 ? layer.children.length : index);
     view.stamps.push(sprite);
   }
 
   private dropStamp(sprite: StampSprite): void {
+    sprite.filters = [];
+    sprite.__stampFilter?.destroy();
+    sprite.__stampFilter = undefined;
     if (sprite.__baked) {
       releaseBaked(sprite.__baked);
       sprite.__baked = undefined;

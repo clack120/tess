@@ -2,6 +2,7 @@ import { BOUNCE_THRESHOLD, TOUCH_THRESHOLD } from '../collision/detect.ts';
 import * as cast from './cast.ts';
 import {
   COLLISION,
+  ENTRY_LIST_MAX_LENGTH,
   newBrush,
   stage,
   type BrushState,
@@ -306,7 +307,7 @@ export function createOps(vm: Vm) {
 
     pointOf(targetId: string): { x: number; y: number } | null {
       if (targetId === 'mouse') {
-        return { x: vm.mouseX, y: vm.mouseY };
+        return { x: ops.mouseCoordinate('x'), y: ops.mouseCoordinate('y') };
       }
       const target = entityFor(targetId);
       return target ? { x: target.x, y: target.y } : null;
@@ -706,6 +707,8 @@ export function createOps(vm: Vm) {
     },
 
     startScene(id: string): void {
+      // Entry ends the calling script without firing scene-start for a deleted scene.
+      if (!vm.scenes.some(scene => scene.id === id)) return;
       vm.selectScene(id);
       vm.fireEvent('when_scene_start');
     },
@@ -806,6 +809,7 @@ export function createOps(vm: Vm) {
     listAppend(entity: Entity, index: number, value: unknown): void {
       const list = listVariable(entity, index, 'add_value_to_list');
       list.array.push({ data: value as string | number });
+      if (!list.isRealTime && list.array.length > ENTRY_LIST_MAX_LENGTH) list.array.splice(0, list.array.length - ENTRY_LIST_MAX_LENGTH);
       list.touch();
     },
 
@@ -825,6 +829,7 @@ export function createOps(vm: Vm) {
         listError('insert_value_to_list', list, { index: raw, value });
       }
       list.array.splice(Number(raw) - 1, 0, { data: value as string | number });
+      if (!list.isRealTime && list.array.length > ENTRY_LIST_MAX_LENGTH) list.array.splice(0, list.array.length - ENTRY_LIST_MAX_LENGTH);
       list.touch();
     },
 
@@ -938,7 +943,9 @@ export function createOps(vm: Vm) {
       } else if (effect === 'strike') {
         entity.strike = on;
       }
-      entity.measure();
+      // Underline and strike do not change font metrics in Entry: updateTextbox
+      // remeasures width only. Bold and italic also run syncFont, changing height.
+      entity.measure(effect === 'fontBold' || effect === 'fontItalic');
       entity.touch();
     },
 
@@ -1160,7 +1167,8 @@ export function createOps(vm: Vm) {
     setThickness(entity: Entity, value: number): void {
       const brush = ensureBrush(entity, 'brush');
       startStroke(entity, 'brush');
-      brush.thickness = Math.max(1, value);
+      // Entry only clamps the relative-change block; direct assignment preserves the value.
+      brush.thickness = value;
     },
 
     // Transparency affects both pen and fill; color and thickness affect only their own state.
@@ -1204,6 +1212,9 @@ export function createOps(vm: Vm) {
         scaleY: entity.scaleY,
         rotation: entity.rotation,
         alpha: entity.effect.alpha,
+        brightness: entity.effect.brightness,
+        hue: entity.effect.hue,
+        hsv: entity.effect.hsv,
       });
       vm.renderer?.stamp?.(entity);
     },
@@ -1502,7 +1513,9 @@ export function createOps(vm: Vm) {
     },
 
     mouseCoordinate(axis: string): number {
-      return axis === 'x' ? vm.mouseX : vm.mouseY;
+      // Entry's stage stores coordinate values rounded to one decimal place.
+      const coordinate = axis === 'x' ? vm.mouseX : vm.mouseY;
+      return Math.round(coordinate * 10) / 10;
     },
 
     objectProperty(entity: Entity, targetId: string, property: string): string | number {

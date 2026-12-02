@@ -16,6 +16,7 @@ import { MaskStore, type AlphaMask } from '../collision/mask.ts';
 import * as cast from './cast.ts';
 import {
   Entity,
+  ENTRY_LIST_MAX_LENGTH,
   Target,
   Thread,
   Variable,
@@ -419,7 +420,8 @@ export class Vm implements Project {
       variable.isCloud = Boolean(raw.isCloud);
       variable.isRealTime = Boolean(raw.isRealTime);
       variable.value = (raw.value as string | number) ?? 0;
-      variable.array = ((raw.array as Array<{ data: string | number }>) ?? []).map((item) => ({
+      const initialArray = (raw.array as Array<{ data: string | number }>) ?? [];
+      variable.array = (variable.isList ? initialArray.slice(-ENTRY_LIST_MAX_LENGTH) : initialArray).map((item) => ({
         data: item.data,
       }));
       variable.visible = Boolean(raw.visible);
@@ -463,10 +465,8 @@ export class Vm implements Project {
         duration: Number(sound.duration ?? 0),
       }));
       const selected = raw.selectedPictureId as string | undefined;
-      target.defaultPicture =
-        (selected ? target.pictures.find((picture) => picture.id === selected) : null) ??
-        target.pictures[0] ??
-        null;
+      // Entry resolves a saved selection by ID, name, or one-based index.
+      target.defaultPicture = selected ? target.getPicture(selected) : target.pictures[0] ?? null;
       target.entity = this.makeEntity(target, raw.entity as Record<string, unknown>, raw);
       this.targets.push(target);
       this.targetById.set(target.id, target);
@@ -1009,6 +1009,9 @@ export class Vm implements Project {
       this.speech?.resume?.();
       return;
     }
+    // Entry snapshots the current editor state each time execution starts.
+    // Changes made while stopped become the baseline for this run.
+    this.snapshot();
     this.resetExecution();
     this.state = 'run';
     this.clock = 0;
@@ -1036,7 +1039,12 @@ export class Vm implements Project {
         thread.stop();
       }
       target.threads = [];
+      // Entry clears clone entities as soon as the project stops.
+      for (const clone of target.clones.slice()) clone.removeClone();
+      this.resetEntity(target.entity);
     }
+    // Shared and realtime values stay live; ordinary values return to the saved snapshot.
+    for (const variable of this.variables) variable.loadSnapshot();
     this.audio?.stopAll();
     this.audio?.stopBgm();
     this.speech?.stop();
@@ -1050,6 +1058,9 @@ export class Vm implements Project {
     for (const table of this.tables) {
       table.reset();
     }
+    this.clearTimer();
+    this.currentSceneId = this.firstSceneId();
+    this.renderer?.setScene?.(this.currentSceneId);
     this.extras.stopped();
   }
 

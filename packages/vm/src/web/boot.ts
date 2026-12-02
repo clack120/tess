@@ -666,6 +666,7 @@ function bindInput(
   };
 
   let hovering = false;
+  let stagePress = false;
   on(view, 'pointerenter', () => {
     hovering = true;
   });
@@ -693,8 +694,6 @@ function bindInput(
   });
   on(window, 'pointermove', (raw) => {
     const event = raw as PointerEvent;
-    // Keep tracking held drags outside the embedded canvas.
-    if (vm.mouseDown || vm.clickedEntityId) move(event.clientX, event.clientY);
     if (resizing) {
       const point = toStage(event.clientX, event.clientY);
       const box = resizing.variable as unknown as { width: number; height: number };
@@ -722,18 +721,20 @@ function bindInput(
     if ((event.target as Element | null)?.closest?.('input, textarea, select, button, form, [contenteditable="true"]')) return;
     event.preventDefault();
     if (keyTarget !== window) (keyTarget as HTMLElement).focus({ preventScroll: true });
-    move(event.clientX, event.clientY);
+    // Entry updates work coordinates only on movement; hit testing uses the
+    // actual press location independently of those last reported coordinates.
+    const point = toStage(event.clientX, event.clientY);
     // Slider track presses set the knob and do not reach work scripts.
-    const slider = renderer.overlayView?.sliderAt(vm.mouseX, -vm.mouseY);
+    const slider = renderer.overlayView?.sliderAt(point.x, -point.y);
     if (slider && vm.state === 'run') {
       sliding = slider;
-      renderer.overlayView?.dragSlider(slider, vm.mouseX);
+      renderer.overlayView?.dragSlider(slider, point.x);
       renderer.flush();
       event.preventDefault();
       return;
     }
     // Table windows consume presses like Entry's modal, including on their close button.
-    const onTable = renderer.overlayView?.tableAt(vm.mouseX, -vm.mouseY);
+    const onTable = renderer.overlayView?.tableAt(point.x, -point.y);
     if (onTable) {
       if (onTable === 'close') {
         vm.openTable(null);
@@ -742,37 +743,40 @@ function bindInput(
       event.preventDefault();
       return;
     }
-    const handle = renderer.overlayView?.listHandleAt(vm.mouseX, -vm.mouseY);
+    const handle = renderer.overlayView?.listHandleAt(point.x, -point.y);
     if (handle) {
       resizing = {
         variable: handle as never,
-        fromX: vm.mouseX - (handle.width || 100),
-        fromY: -vm.mouseY - (handle.height || 120),
+        fromX: point.x - (handle.width || 100),
+        fromY: -point.y - (handle.height || 120),
       };
       event.preventDefault();
       return;
     }
     // List box presses begin scrolling and do not reach work scripts.
-    const list = renderer.overlayView?.listAt(vm.mouseX, -vm.mouseY);
+    const list = renderer.overlayView?.listAt(point.x, -point.y);
     if (list) {
       dragging = {
         variable: list.variable,
         fromRow: renderer.overlayView!.scrollOf(list.variable),
-        fromY: -vm.mouseY,
+        fromY: -point.y,
         rowsPerPixel: list.rowsPerPixel,
       };
       event.preventDefault();
       return;
     }
-    vm.mouseDown = true;
+    // Entry dispatches the click event for every button, but middle-click does
+    // not set the stage's pressed predicate. It still dispatches on release.
+    stagePress = true;
+    if (event.button !== 1) vm.mouseDown = true;
     vm.fireEvent('mouse_clicked');
-    const hit = pick(vm);
+    const hit = pick(vm, point.x, point.y);
     if (hit) {
       vm.clickedEntityId = hit.id;
       vm.fireEventOn('when_object_click', hit);
     }
   });
-  const up = (event?: Event) => {
+  const up = () => {
     if (resizing) {
       resizing = null;
       return;
@@ -786,13 +790,10 @@ function bindInput(
       return;
     }
     // Clear stage presses on outside release, but ignore releases that started elsewhere.
-    if (!vm.mouseDown && !vm.clickedEntityId) {
+    if (!stagePress && !vm.mouseDown && !vm.clickedEntityId) {
       return;
     }
-    if (event?.type === 'pointerup') {
-      const pointer = event as PointerEvent;
-      move(pointer.clientX, pointer.clientY);
-    }
+    stagePress = false;
     vm.mouseDown = false;
     vm.fireEvent('mouse_click_cancled');
     const clicked = vm.clickedEntityId;
@@ -838,10 +839,10 @@ function bindInput(
   };
 }
 
-function pick(vm: Vm): Entity | null {
+function pick(vm: Vm, x: number, y: number): Entity | null {
   return vm.entityAtPoint(
-    vm.mouseX * stage.scale + stage.worldWidth / 2,
-    -vm.mouseY * stage.scale + stage.worldHeight / 2,
+    x * stage.scale + stage.worldWidth / 2,
+    -y * stage.scale + stage.worldHeight / 2,
   );
 }
 

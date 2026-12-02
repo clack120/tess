@@ -57,6 +57,32 @@ function setup() {
     hold: () => { held = true; }, holdUnload: () => { holdUnload = true; } };
 }
 
+test('stamp applies its captured colour filter and releases it on erase', () => {
+  const { create, context } = setup();
+  let destroyed = false;
+  context.ColorMatrixFilter = class { matrix: number[] = []; destroy() { destroyed = true; } };
+  context.Sprite = class {
+    scale = { set() {} }; pivot = { set() {} }; position = { set() {} };
+    rotation = 0; alpha = 1; filters: unknown[] = []; destroy() {}
+    constructor(_texture: unknown) {}
+  };
+  const renderer = create();
+  const picture = { id: 'p', dimension: { width: 10, height: 10 } };
+  const entity = { target: { sceneId: 's' }, stamps: [{ picture, x: 0, y: 0, regX: 0, regY: 0,
+    scaleX: 1, scaleY: 1, rotation: 0, alpha: 1, brightness: 35, hue: 60, hsv: 0 }] };
+  const view = { root: {}, stamps: [], brush: null, paint: null };
+  const layer = { children: [], getChildIndex: () => -1, addChildAt() {} };
+  renderer.views.set(entity, view); renderer.sceneLayers.set('s', layer);
+  renderer.textures.set('p', { width: 10, height: 10 });
+  renderer.stamp(entity);
+  const stamp = view.stamps[0] as any;
+  assert.equal(stamp.filters.length, 1);
+  assert.ok(stamp.__stampFilter.matrix.some((v: number, i: number) => v !== (i % 6 === 0 ? 1 : 0)));
+  renderer.eraseAll(entity);
+  assert.equal(destroyed, true);
+  assert.equal(view.stamps.length, 0);
+});
+
 test('text boxes share their style and keep the previous color on invalid input', () => {
   const { create, context } = setup();
   context.TextStyle = class { constructor(options?: object) { Object.assign(this, options); } };
@@ -125,6 +151,31 @@ test('text baselines follow the two Entry render modes and keep the wrap thresho
   renderer.options.boost = false;
   draw();
   assert.equal(view.text.text, 'A\nB');
+});
+
+test('multiline text decoration follows each aligned line', () => {
+  const { create, context } = setup();
+  context.TextStyle = class { constructor(options: object) { Object.assign(this, options); } };
+  context.CanvasTextMetrics.measureText = () => ({ lines: ['abcd', 'a'], lineWidths: [40, 10], maxLineWidth: 40 });
+  const renderer = create(); renderer.textResolution = () => 1;
+  const rects: number[][] = [];
+  const decoration = { clear() {}, rect(...args: number[]) { rects.push(args); return this; }, fill() { return this; } };
+  const text = { text: '', x: 0, anchor: { x: 0, set(x: number) { this.x = x; } },
+    position: { set(x: number) { text.x = x; } } };
+  renderer.syncTextBox({ text: 'abcd\na', colour: '#000000', fontFamily: 'sans-serif', fontSize: 20,
+    width: 100, height: 60, lineBreak: false, textAlign: 2, underLine: true, strike: true },
+    { text, background: { clear() {} }, decoration, colour: null });
+  assert.equal(rects.length, 4);
+  assert.equal(rects[0]![2], 40);
+  assert.equal(rects[2]![2], 10);
+  assert.equal(rects[2]![0] - rects[0]![0], 30);
+  assert.equal(rects[2]![1] - rects[0]![1], 22);
+  rects.length = 0;
+  renderer.options.boost = false;
+  renderer.syncTextBox({ text: 'abcd\na', colour: '#000000', fontFamily: 'sans-serif', fontSize: 20,
+    width: 100, height: 60, lineBreak: false, textAlign: 2, underLine: true, strike: true },
+    { text, background: { clear() {} }, decoration, colour: null });
+  assert.equal(rects.length, 0);
 });
 
 test('text hit testing reads glyph alpha and reuses the mask for identical text', () => {

@@ -67,7 +67,8 @@ test('table inputs finish before a missing-table error points at the parent bloc
   ]] };
   const vm = load(block('set_variable', ['out', operation]), false, [fn]);
   await finish(vm);
-  assert.equal(vm.variables[2]!.value, 1);
+  assert.deepEqual(vm.errors[0]!.snapshot!.variables.find(v => v.name === 'argument')!.values[0], { type: 'number', value: 1 });
+  assert.equal(vm.variables[2]!.value, 0);
   assert.equal(vm.errors[0]!.blockId, operation.id);
   assert.equal(vm.errors[0]!.inputs!.row!.type, 'number');
   assert.equal((vm.errors[0]!.inputs!.row as { value: number }).value, 2);

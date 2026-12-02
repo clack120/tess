@@ -577,7 +577,7 @@ test('키를 뗐을 때 이벤트는 감시 스크립트로 바뀐다', () => {
 end`;
   const result = compileProject(source, { path: 'x.etp' });
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.warnings, []);
+  assert.ok(result.warnings.every(w => w.code === 'missing-asset'));
   const thread = JSON.parse(result.project!.objects[0].script)[0];
   assert.equal(thread[0].type, 'when_run_button_click');
   assert.equal(thread[1].type, 'repeat_inf');
@@ -798,7 +798,7 @@ test('useobject 는 불러온 조각을 오브젝트로 감싼다', () => {
     },
   });
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.warnings, []);
+  assert.ok(result.warnings.every(w => w.code === 'missing-asset'));
 
   const [sprite, textBox] = result.project!.objects;
   assert.equal(sprite.objectType, 'sprite');
@@ -876,14 +876,14 @@ test('native function headers keep their editor copy and assembly flags', () => 
   assert.equal(field.assemble, false);
 });
 
-test('크기·길이를 적어 두면 파일이 없어도 알리지 않는다', () => {
+test('크기·길이를 적어도 누락된 파일을 알린다', () => {
   const declared = compileProject(`scene "s":
   object "o":
     costume 기본 "a.png" size 200 100
     sound 점프 "j.mp3" for 1.5
   end
 end`, { path: 'x.etp' });
-  assert.deepEqual(declared.warnings, []);
+  assert.equal(declared.warnings.filter(w => w.code === 'missing-asset').length, 2);
   const object = declared.project!.objects[0];
   assert.deepEqual(object.sprite.pictures[0].dimension, { width: 200, height: 100 });
   assert.equal(object.sprite.sounds[0].duration, 1.5);
@@ -894,7 +894,7 @@ end`, { path: 'x.etp' });
   end
 end`, { path: 'x.etp' });
   assert.equal(bare.warnings.length, 1);
-  assert.match(bare.warnings[0].message, /찾지 못했습니다/);
+  assert.match(bare.warnings[0].message, /찾지 못해/);
 });
 
 test('scale_x = 값 은 컴파일러가 만든 함수를 부른다', () => {
@@ -925,6 +925,19 @@ end`, { path: 'x.etp' });
 });
 
 const examples = ['examples/all_blocks.etp', 'examples/functions.etp'];
+
+test('Entry 검증기는 참조 검사를 끄더라도 잘못 선택된 모양을 찾는다', () => {
+  const result = compileProject('object "actor":\n  costume a "a.png" size 10 10\nend');
+  const object = result.project!.objects[0]!;
+  object.selectedPictureId = 'missing-picture';
+  assert.ok(verifyEntryProject(result.project!, { references: false }).some(p => p.includes('selectedPictureId')));
+  object.selectedPictureId = object.sprite.pictures[0]!.name;
+  assert.ok(!verifyEntryProject(result.project!, { references: false }).some(p => p.includes('selectedPictureId')));
+  object.selectedPictureId = '1';
+  assert.ok(!verifyEntryProject(result.project!, { references: false }).some(p => p.includes('selectedPictureId')));
+  object.selectedPictureId = '+1';
+  assert.ok(verifyEntryProject(result.project!, { references: false }).some(p => p.includes('selectedPictureId')));
+});
 for (const example of examples) {
   test(`예제 컴파일: ${example}`, () => {
     const file = path.join(root, example);

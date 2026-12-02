@@ -456,6 +456,9 @@ export interface StampState {
   scaleY: number;
   rotation: number;
   alpha: number;
+  brightness: number;
+  hue: number;
+  hsv: number;
 }
 
 export class Target {
@@ -579,6 +582,9 @@ export type VariableKind = 'variable' | 'list' | 'slide' | 'timer' | 'answer';
 
 // Preserve stored booleans as booleans, including inside lists.
 export type VariableValue = string | number | boolean;
+
+// Entry's ListVariable keeps the newest 5,000 items on load and local insertion.
+export const ENTRY_LIST_MAX_LENGTH = 5000;
 
 export class Variable {
   readonly id: string;

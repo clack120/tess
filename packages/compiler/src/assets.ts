@@ -116,7 +116,13 @@ export function makeAsset(
   if (!isImage && !SOUND_TYPES.has(ext)) ctx.warn(node, `'${file}' 은(는) 엔트리가 아는 소리 형식이 아닙니다.`);
 
   const resolved = findAsset(file, ctx);
-  const declared = isImage ? Boolean(width && height) : duration !== null && duration !== undefined;
+  if (isImage && width != null && height != null &&
+      (![width, height].every(n => Number.isInteger(n) && n >= 1 && n <= 2147483647))) {
+    ctx.warn(node, `그림 '${file}' 의 크기 ${width}×${height}는 엔트리 렌더러에서 그대로 쓰이지 않을 수 있습니다.`, {
+      code: 'invalid-image-dimensions',
+      help: '렌더러는 크기를 32비트 정수로 변환합니다. 가로와 세로에 1 이상의 정수를 지정하세요.',
+    });
+  }
   let size = width && height ? { width, height } : null;
   let seconds = duration ?? null;
   let byteLength = 0;
@@ -148,9 +154,11 @@ export function makeAsset(
       if (isImage && !size) size = metadata.size ?? null;
       if (!isImage && seconds === null) seconds = metadata.duration ?? null;
     }
-  } else if (!declared) {
-    const hint = isImage ? `size ${'가로'} ${'세로'}` : 'for 초';
-    ctx.warn(node, `리소스 파일 '${file}' 을(를) 찾지 못했습니다. 경로만 기록합니다. (${hint} 를 적어 두면 이 알림이 사라집니다)`);
+  } else if (file && ctx.options.host) {
+    ctx.warn(node, `리소스 파일 '${file}' 을(를) 찾지 못해 작품 파일에 포함하지 못합니다.`, {
+      code: 'missing-asset',
+      help: '파일 경로와 에셋 검색 폴더를 확인하세요. 크기나 재생 시간을 지정해도 파일은 포함되지 않습니다.',
+    });
   }
   if (isImage && !size) size = { width: 100, height: 100 };
 

@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Vm } from '@entropy/vm';
+import { compileProject } from '@entropy/compiler';
+
+test('underline and strike preserve text box height while font effects remeasure it', () => {
+  const result = compileProject('text "t":\n text_content = "hello"\nend');
+  const vm = new Vm({ renderer: null, audio: null });
+  vm.renderer = { addEntity() {}, removeEntity() {}, flush() {},
+    measureTextBox: () => ({ width: 80, height: 30 }) } as never;
+  vm.load(result.project as never);
+  const entity = vm.targets[0]!.entity;
+  entity.height = 15;
+  vm.ops.textEffect(entity, 'underLine', 'on');
+  assert.equal(entity.width, 80);
+  assert.equal(entity.height, 15);
+  vm.ops.textEffect(entity, 'strike', 'on');
+  assert.equal(entity.height, 15);
+  vm.ops.textEffect(entity, 'fontBold', 'on');
+  assert.equal(entity.height, 30);
+});
 
 test('fractional character positions return undefined, including when used as text', () => {
   const block = (id: string, type: string, params: unknown[]) => ({ id, type, params, statements: [] });

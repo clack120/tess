@@ -30,6 +30,62 @@ import {
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+test('starting a missing scene does not fire the current scene start event', () => {
+  const vm = new Vm({ renderer: null, audio: null });
+  vm.load({ scenes: [{ id: 's', name: 's' }], objects: [], variables: [], functions: [], messages: [], tables: [] } as never);
+  let events = 0;
+  vm.fireEvent = (() => { events++; return []; }) as typeof vm.fireEvent;
+  vm.ops.startScene('deleted');
+  assert.equal(events, 0);
+  vm.ops.startScene('s');
+  assert.equal(events, 1, 'a real scene fires its start event even when already selected');
+});
+
+test('stopping a project immediately removes and marks its clones', () => {
+  const vm = runVm(wrap('clone'));
+  vm.tick();
+  const target = vm.targets[0]!;
+  assert.equal(target.clones.length, 1);
+  const clone = target.clones[0]!;
+  vm.stop();
+  assert.equal(target.clones.length, 0);
+  assert.equal(clone.removed, true);
+});
+
+test('stopping immediately restores ordinary variables and object state', () => {
+  const vm = runVm(wrap('x = 123\na = 7', 'var a = 2'));
+  vm.tick();
+  assert.equal(vm.targets[0]!.entity.x, 123);
+  assert.equal(valueOf(vm, 'a'), 7);
+  vm.stop();
+  assert.equal(vm.targets[0]!.entity.x, 0);
+  assert.equal(valueOf(vm, 'a'), 2);
+});
+
+test('start snapshots changes made while stopped for the next stop', () => {
+  const result = compileProject('var a = 2\nobject "actor":\n  when start do\n    x = 123\n    a = 7\n  end\nend');
+  const vm = new Vm({ renderer: null, audio: null });
+  vm.load(result.project as never);
+  const entity = vm.targets[0]!.entity;
+  const variable = vm.variables.find(v => v.name === 'a')!;
+  entity.x = 41;
+  variable.value = 19;
+  vm.start();
+  assert.equal(entity.x, 41);
+  assert.equal(variable.value, 19);
+  vm.tick(); vm.tick();
+  assert.equal(entity.x, 123);
+  assert.equal(variable.value, '7');
+  vm.stop();
+  assert.equal(entity.x, 41);
+  assert.equal(variable.value, 19);
+  entity.x = 52;
+  variable.value = 23;
+  vm.start(); vm.tick(); vm.tick(); vm.stop();
+  assert.equal(entity.x, 52);
+  assert.equal(variable.value, 23);
+});
+
 test('editor-style reloads reuse generated code until executable project data changes', () => {
   const result = compileProject(`var score = 1
 object "actor":
@@ -124,6 +180,51 @@ function runVm(source: string): Vm {
   return vm;
 }
 
+test('mouse position blocks round to tenths while pointer state stays precise', () => {
+  const vm = new Vm({ renderer: null, audio: null });
+  vm.mouseX = 12.345;
+  vm.mouseY = -7.856;
+  assert.equal(vm.ops.mouseCoordinate('x'), 12.3);
+  assert.equal(vm.ops.mouseCoordinate('y'), -7.9);
+  assert.deepEqual(vm.ops.pointOf('mouse'), { x: 12.3, y: -7.9 });
+  assert.equal(vm.mouseX, 12.345);
+  assert.equal(vm.mouseY, -7.856);
+});
+
+test('replace evaluates input, old text, then replacement in parameter order', () => {
+  for (const kernel of [false, true]) for (const wait of ['', 'wait 0']) {
+    const compiled = compileProject(`var order = ""
+var result = ""
+function original():
+  order = join(order, "S")
+  ${wait}
+  return "abc"
+end
+function old():
+  order = join(order, "O")
+  ${wait}
+  return "a"
+end
+function replacement():
+  order = join(order, "N")
+  ${wait}
+  return "x"
+end
+object "actor":
+  when start do
+    result = replace(original(), old(), replacement())
+  end
+end`);
+    assert.deepEqual(compiled.errors, []);
+    const vm = new Vm({ renderer: null, audio: null, kernel });
+    vm.load(compiled.project as never); vm.start();
+    for (let i = 0; i < 20; i++) vm.tick();
+    assert.deepEqual(vm.errors, []);
+    assert.equal(vm.variables.find(v => v.name === 'order')!.value, 'SON');
+    assert.equal(vm.variables.find(v => v.name === 'result')!.value, 'xbc');
+  }
+});
+
 test('directional movement evaluates its angle before its distance, including yielded calls', () => {
   for (const wait of ['', 'wait 0']) for (const kernel of [false, true]) {
     const compiled = compileProject(`var order = ""
@@ -177,7 +278,8 @@ end`);
     assert.deepEqual(compiled.errors, []);
     const vm = new Vm({ renderer: null, audio: null, kernel });
     vm.load(compiled.project as never);
-    vm.onError = () => vm.stop(); vm.start();
+    let orderBeforeStop: unknown;
+    vm.onError = () => { orderBeforeStop = vm.variables.find((item) => item.name === 'order')!.value; vm.stop(); }; vm.start();
     if (failure === 'conversion') vm.variables.find((item) => item.name === 'raw')!
       .setValue({ valueOf: null, toString: null } as never);
     vm.tick();
@@ -185,7 +287,8 @@ end`);
     assert.equal(vm.errors[0]!.blockType, failure === 'conversion' ? 'move_to_angle' : 'char_at');
     if (failure !== 'conversion') assert.deepEqual(vm.errors[0]!.inputs!.index, { type: 'number', value: 4 });
     assert.ok(vm.errors[0]!.stack); assert.ok(vm.errors[0]!.snapshot);
-    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, failure === 'angle' ? 'A' : 'AD');
+    assert.equal(orderBeforeStop, failure === 'angle' ? 'A' : 'AD');
+    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, '');
     assert.equal(vm.variables.find((item) => item.name === 'after')!.value, 0);
     assert.equal(vm.targets[0]!.entity.x, 0);
     assert.equal(vm.targets[0]!.entity.y, 0);
@@ -750,6 +853,30 @@ test('범위가 없는 변수는 그대로 보통 변수다', () => {
   assert.equal(depth.getValue(), 9);
 });
 
+test('direct pen width preserves nonpositive and fractional values; changes clamp to one', () => {
+  const vm = runVm('object "actor":\nend');
+  const entity = vm.targets[0]!.entity;
+  for (const width of [0, -3, 0.5, 2]) {
+    vm.ops.setThickness(entity, width);
+    assert.equal(entity.brush!.thickness, width);
+  }
+  vm.ops.changeThickness(entity, -4);
+  assert.equal(entity.brush!.thickness, 1);
+});
+
+test('stamp captures colour effects at the time it is created', () => {
+  const vm = runVm('object "actor":\nend');
+  const entity = vm.targets[0]!.entity;
+  entity.effect.brightness = 35;
+  entity.effect.hue = 60;
+  entity.effect.hsv = 20;
+  vm.ops.stamp(entity);
+  entity.effect.brightness = -22;
+  entity.effect.hue = 0;
+  assert.deepEqual({ brightness: entity.stamps[0]!.brightness, hue: entity.stamps[0]!.hue,
+    hsv: entity.stamps[0]!.hsv }, { brightness: 35, hue: 60, hsv: 20 });
+});
+
 test('붓과 채우기 층은 작품이 먼저 집어 든 순서대로 쌓인다', () => {
   // Pen layers follow first-use order, so later fills must not be buried under earlier strokes.
   const first = runVm(wrap('start draw\nstart fill'));
@@ -1038,14 +1165,14 @@ test('공유 · 실시간 리스트와 변수는 다시 시작해도 값을 잃�
   vm.stop();
 
   assert.deepEqual(listOf(vm, '명예'), ['1']);
-  assert.deepEqual(listOf(vm, '보통'), ['3']);
+  assert.deepEqual(listOf(vm, '보통'), []);
 
   vm.start();
   for (let i = 0; i < 10; i += 1) vm.tick(16);
   vm.stop();
   assert.deepEqual(listOf(vm, '명예'), ['1', '1']);
   assert.deepEqual(listOf(vm, '실시간'), ['2', '2']);
-  assert.deepEqual(listOf(vm, '보통'), ['3']);
+  assert.deepEqual(listOf(vm, '보통'), []);
   assert.equal(valueOf(vm, '최고'), 7);
 });
 
@@ -2112,7 +2239,7 @@ test('목록 상자에는 크기 조절 손잡이가 있다', () => {
   assert.match(overlay, /export const LIST_MIN_SIZE = 100;/, 'setWidth·setHeight 의 하한');
 
   const boot = fs.readFileSync(path.join(root, 'packages/vm/src/web/boot.ts'), 'utf-8');
-  assert.match(boot, /listHandleAt\(vm\.mouseX, -vm\.mouseY\)/, '손잡이를 누르면 잡는다');
+  assert.match(boot, /listHandleAt\(point\.x, -point\.y\)/, '손잡이는 누른 위치로 판정한다');
   assert.match(boot, /Math\.max\(LIST_MIN_SIZE, point\.x - resizing\.fromX\)/, '끌면 커진다');
 });
 

@@ -98,7 +98,7 @@ test('stopping a suspended empty function cancels its continuation and restart u
   assert.deepEqual(values(vm), ['1', 0, 0]);
   vm.stop();
   vm.flushFunctionCalls();
-  assert.deepEqual(values(vm), ['1', 0, 0]);
+  assert.deepEqual(values(vm), [0, 0, 0]);
   vm.start(); vm.tick(); vm.tick();
   assert.deepEqual(values(vm), ['3', '3', '1']);
   assert.deepEqual(vm.errors, []);

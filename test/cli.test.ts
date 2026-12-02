@@ -266,7 +266,7 @@ const MISSING_COSTUME = `scene "s":
 end`;
 
 test('기본 strict 는 주의를 경고로 올리고 --no-strict 는 주의로 남긴다', (t) => {
-  const dir = project(t, { 'main.etp': MISSING_COSTUME });
+  const dir = project(t, { 'main.etp': MISSING_COSTUME, 'a.png': 'fixture' });
 
   const loose = cli('check', path.join(dir, 'main.etp'), '--no-strict');
   assert.equal(loose.code, 0);

@@ -61,7 +61,8 @@ end`, kernel);
       text: { type: 'string', value: '🙂abc', length: 5, truncated: false },
       index: { type: 'number', value: 12 },
     });
-    assert.equal(Number(vm.variables.find((v) => v.name === 'calls')!.getValue()), 1, 'recording inputs cannot evaluate them again');
+    assert.deepEqual(error.snapshot!.variables.find(v => v.name === 'calls')!.values[0], { type: 'string', value: '1', length: 1, truncated: false }, 'recording inputs cannot evaluate them again');
+    assert.equal(vm.variables.find((v) => v.name === 'calls')!.getValue(), 0);
     assert.equal(error.context!.isClone, true);
     assert.equal(error.context!.sceneName, 'main');
     assert.equal(error.context!.targetName, 'actor');
@@ -120,10 +121,11 @@ end`, kernel);
     assert.deepEqual(error.inputs!.increment, { type: 'boolean', value: false });
     assert.deepEqual(error.inputs!.variable, { type: 'string', value: 'total', length: 5, truncated: false });
     assert.equal(vm.state, 'stop');
-    const stored = (name: string) => vm.variables.find((item) => item.name === name)!.value;
-    assert.equal(stored('calls'), '1');
-    assert.equal(stored('total'), 12);
-    assert.equal(stored('after'), 0);
+    const captured = (name: string) => error.snapshot!.variables.find(item => item.name === name)!.values[0];
+    assert.deepEqual(captured('calls'), { type: 'string', value: '1', length: 1, truncated: false });
+    assert.deepEqual(captured('total'), { type: 'number', value: 12 });
+    assert.deepEqual(captured('after'), { type: 'number', value: 0 });
+    assert.equal(vm.variables.find(item => item.name === 'calls')!.value, 0);
     if (kernel) assert.ok(vm.kernel!.stats.fallbacks > 0);
   }
 });

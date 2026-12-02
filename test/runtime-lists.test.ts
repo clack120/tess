@@ -14,6 +14,50 @@ function listVm(values: unknown[] = ['A', 'B', 'C']) {
   return vm;
 }
 
+test('Entry list length limit retains the last 5000 items on load and local writes', () => {
+  const vm = listVm(Array.from({ length: 5002 }, (_, i) => i));
+  const list = vm.variables[0]!;
+  assert.equal(list.array.length, 5000);
+  assert.equal(list.array[0]!.data, 2);
+  vm.ops.listAppend(entity, 0, 'last');
+  assert.equal(list.array.length, 5000);
+  assert.equal(list.array[0]!.data, 3);
+  assert.equal(list.array.at(-1)!.data, 'last');
+  vm.ops.listInsert(entity, 0, 1, 'discarded');
+  assert.equal(list.array.length, 5000);
+  assert.equal(list.array[0]!.data, 3);
+  vm.ops.listInsert(entity, 0, 2, 'inserted');
+  assert.equal(list.array[0]!.data, 'inserted');
+  list.isRealTime = true;
+  vm.ops.listAppend(entity, 0, 'remote');
+  assert.equal(list.array.length, 5001);
+});
+
+test('list mutation blocks retain Entry length limit with kernel enabled and disabled', () => {
+  const compiled = compileProject(`list items = []
+object "actor":
+  when start do
+    in items add "last"
+    in items insert "front" at 1
+    in items insert "second" at 2
+  end
+end`);
+  assert.deepEqual(compiled.errors, []);
+  const values = Array.from({ length: 5001 }, (_, i) => ({ data: i }));
+  compiled.project!.variables.find(v => v.name === 'items')!.array = values;
+  for (const kernel of [false, true]) {
+    const vm = new Vm({ renderer: null, audio: null, kernel });
+    vm.load(structuredClone(compiled.project) as never);
+    vm.start();
+    for (let frame = 0; frame < 10; frame++) vm.tick();
+    assert.deepEqual(vm.errors, []);
+    const items = vm.variables.find(v => v.name === 'items')!.array;
+    assert.equal(items.length, 5000);
+    assert.equal(items[0]!.data, 'second');
+    assert.equal(items.at(-1)!.data, 'last');
+  }
+});
+
 test('list reads retain Entry numeric syntax and stop at invalid or missing items', () => {
   const vm = listVm();
   assert.throws(() => vm.ops.listValue(entity, -1, 1), /리스트를 찾을 수 없습니다/);
@@ -151,7 +195,9 @@ end`);
     if (failure === 'index') assert.deepEqual(vm.errors[0]!.inputs!.value,
       { type: 'string', value: 'X', length: 1, truncated: false });
     assert.ok(vm.errors[0]!.stack); assert.ok(vm.errors[0]!.snapshot);
-    assert.equal(vm.variables.find((item) => item.name === 'calls')!.value, failure === 'data' ? 0 : '1');
+    const captured = vm.errors[0]!.snapshot!.variables.find(item => item.name === 'calls')!.values[0];
+    assert.deepEqual(captured, failure === 'data' ? { type: 'number', value: 0 } : { type: 'string', value: '1', length: 1, truncated: false });
+    assert.equal(vm.variables.find((item) => item.name === 'calls')!.value, 0);
     assert.equal(vm.variables.find((item) => item.name === 'after')!.value, 0);
     assert.deepEqual(vm.variables.find((item) => item.name === 'items')!.array.map((item) => item.data), ['A', 'B']);
   }
@@ -188,10 +234,11 @@ end`);
     assert.equal(error.blockType, 'change_value_list_index');
     assert.deepEqual(error.inputs!.index, { type: 'number', value: index });
     assert.deepEqual(error.inputs!.value, { type: 'string', value: '7', length: 1, truncated: false });
-    assert.equal(vm.variables.find((item) => item.name === 'calls')!.value, '2');
+    assert.deepEqual(error.snapshot!.variables.find(item => item.name === 'calls')!.values[0], { type: 'string', value: '2', length: 1, truncated: false });
     assert.equal(vm.variables.find((item) => item.name === 'after')!.value, 0);
     assert.equal(vm.variables.find((item) => item.name === 'output')!.value, 99);
-    assert.deepEqual(vm.variables.find((item) => item.name === 'items')!.array.map((item) => item.data), ['15', 20]);
+    assert.deepEqual(error.snapshot!.variables.find(item => item.name === 'items')!.values, [{ type: 'string', value: '15', length: 2, truncated: false }, { type: 'number', value: 20 }]);
+    assert.deepEqual(vm.variables.find((item) => item.name === 'items')!.array.map((item) => item.data), [10, 20]);
     if (kernel) assert.ok(vm.kernel!.stats.fallbacks > 0);
   }
 });
@@ -226,8 +273,11 @@ end`);
     assert.deepEqual(error.inputs!.index, { type: 'number', value: index });
     assert.deepEqual(error.inputs!.length, { type: 'number', value: 2 });
     assert.ok(error.blockId); assert.ok(error.stack); assert.ok(error.snapshot);
-    const value = (name: string) => vm.variables.find((item) => item.name === name)!.value;
-    assert.equal(value('calls'), '2'); assert.equal(value('output'), 99); assert.equal(value('after'), 0);
+    const value = (name: string) => error.snapshot!.variables.find(item => item.name === name)!.values[0];
+    assert.deepEqual(value('calls'), { type: 'string', value: '2', length: 1, truncated: false });
+    assert.deepEqual(value('output'), { type: 'number', value: 99 });
+    assert.deepEqual(value('after'), { type: 'number', value: 0 });
+    assert.equal(vm.variables.find(item => item.name === 'calls')!.value, 0);
     if (kernel) assert.ok(vm.kernel!.stats.fallbacks > 0);
   }
 });

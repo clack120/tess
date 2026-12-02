@@ -81,11 +81,11 @@ function mountInput(t: any, rect = { left: 0, top: 0, width: 640, height: 360 },
     document_.removeEventListener(type, watch);
     return { prevented: event.defaultPrevented, reachedPage: sawIt };
   };
-  const pointer = (on: 'view' | 'root' | 'ask' | 'window', type: string, clientX: number, clientY: number) => {
+  const pointer = (on: 'view' | 'root' | 'ask' | 'window', type: string, clientX: number, clientY: number, button = 0) => {
     if (on === 'window' && type === 'blur') windowFocused = false;
     if (on === 'window' && type === 'focus') windowFocused = true;
     const target = on === 'window' ? dom.window : document_.getElementById(on)!;
-    const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY });
+    const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button });
     target.dispatchEvent(event);
     return event;
   };
@@ -106,21 +106,37 @@ function mountInput(t: any, rect = { left: 0, top: 0, width: 640, height: 360 },
   };
 }
 
-test('drag coordinates keep following outside a scaled stage until release', (t) => {
+test('middle mouse fires click and release without setting the pressed predicate', (t) => {
+  const { pointer, stage, fired } = mountInput(t);
+  pointer('view', 'pointerdown', 320, 180, 1);
+  assert.equal(stage.mouseDown, false);
+  assert.ok(fired.some(([name]) => name === 'mouse_clicked'));
+  pointer('window', 'pointerup', 320, 180, 1);
+  assert.ok(fired.some(([name]) => name === 'mouse_click_cancled'));
+});
+
+test('work coordinates update on stage movement, not press, release or outside movement', (t) => {
   for (const scale of [0.5, 1, 3]) {
     const rect = { left: 100, top: 75, width: 640 * scale, height: 360 * scale };
     const { pointer, stage } = mountInput(t, rect);
+    pointer('view', 'pointermove', rect.left + rect.width / 4, rect.top + rect.height / 4);
+    assert.equal(stage.mouseX, -120);
+    assert.equal(stage.mouseY, 67.5);
+    let hit: number[] = [];
+    stage.entityAtPoint = ((x: number, y: number) => { hit = [x, y]; return null; }) as typeof stage.entityAtPoint;
     pointer('view', 'pointerdown', rect.left + rect.width / 2, rect.top + rect.height / 2);
     assert.equal(stage.mouseDown, true);
+    assert.deepEqual(hit, [320, 180], 'hit test uses the press position');
+    assert.equal(stage.mouseX, -120);
     pointer('window', 'pointermove', rect.left + rect.width * 1.25, rect.top + rect.height);
-    assert.equal(stage.mouseX, 360, `scale ${scale}`);
-    assert.equal(stage.mouseY, -135, `scale ${scale}`);
+    assert.equal(stage.mouseX, -120, `scale ${scale}`);
+    assert.equal(stage.mouseY, 67.5, `scale ${scale}`);
     pointer('window', 'pointerup', rect.left + rect.width, rect.top);
-    assert.equal(stage.mouseX, 240);
-    assert.equal(stage.mouseY, 135);
+    assert.equal(stage.mouseX, -120);
+    assert.equal(stage.mouseY, 67.5);
     assert.equal(stage.mouseDown, false);
     pointer('window', 'pointermove', 0, 0);
-    assert.equal(stage.mouseX, 240, 'page movement after release is not a work drag');
+    assert.equal(stage.mouseX, -120);
   }
 });
 
