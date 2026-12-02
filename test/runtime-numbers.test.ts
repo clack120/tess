@@ -132,3 +132,24 @@ end`);
     }
   }
 });
+
+test('comparisons preserve numeric edge cases and Entry mixed-value rules', () => {
+  const comparisons = [cast.cmpEqual, cast.cmpNotEqual, cast.cmpGreater,
+    cast.cmpLess, cast.cmpGreaterEqual, cast.cmpLessEqual];
+  const rows: Array<[unknown, unknown, boolean[]]> = [
+    [NaN, NaN, [false, true, false, false, false, false]],
+    [NaN, 0, [false, true, false, false, false, false]],
+    [-0, 0, [true, false, false, false, true, true]],
+    [Infinity, Infinity, [true, false, false, false, true, true]],
+    [-Infinity, Infinity, [false, true, false, true, false, true]],
+    [Infinity, -Infinity, [false, true, true, false, true, false]],
+    ['10', 10, [true, false, false, false, true, true]],
+    ['', 0, [false, false, false, false, true, true]],
+    ['NaN', 0, [false, true, false, false, false, false]],
+    [false, 0, [false, false, false, false, true, true]],
+  ];
+  for (const [left, right, expected] of rows) {
+    assert.deepEqual(comparisons.map(compare => compare(left, right)), expected,
+      `${String(left)} compared with ${String(right)}`);
+  }
+});

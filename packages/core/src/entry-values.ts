@@ -237,28 +237,34 @@ function comparable(value: unknown): unknown {
 }
 
 export function cmpEqual(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return a === b;
   return comparable(a) === comparable(b);
 }
 
 // Entry uses loose inequality here while equality stays strict.
 export function cmpNotEqual(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return a !== b;
   // eslint-disable-next-line eqeqeq
   return comparable(a) != comparable(b);
 }
 
 export function cmpGreater(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return a > b;
   return (comparable(a) as number) > (comparable(b) as number);
 }
 
 export function cmpLess(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return a < b;
   return (comparable(a) as number) < (comparable(b) as number);
 }
 
 export function cmpGreaterEqual(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return a >= b;
   return (comparable(a) as number) >= (comparable(b) as number);
 }
 
 export function cmpLessEqual(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return a <= b;
   return (comparable(a) as number) <= (comparable(b) as number);
 }
 
