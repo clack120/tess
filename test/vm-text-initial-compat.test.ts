@@ -33,3 +33,34 @@ test('Entry text boxes load entity text, object text, then name by truthiness', 
     assert.deepEqual(vm.targets.map(target => target.entity.text), cases.map(sample => sample.expected));
   }
 });
+
+test('text box clones fall back to object text and remeasure like Entry', () => {
+  const compiled = compileProject('object "named":\n when start do\n end\nend\nobject "fallback":\n when start do\n end\nend');
+  assert.deepEqual(compiled.errors, []);
+  const [named, fallback] = compiled.project!.objects as any[];
+  named.objectType = fallback.objectType = 'textBox';
+  named.text = 'original'; named.entity.text = 'initial';
+  fallback.text = ''; fallback.entity.text = 'initial';
+  const vm = new Vm({ renderer: null, audio: null });
+  vm.measureTextBox = entity => ({ width: entity.text.length * 10, height: 20 });
+  vm.load(compiled.project as never); vm.start();
+  const target = vm.targets[0]!;
+  target.entity.setText('');
+  const clone = vm.addClone(target, target.entity)!;
+  assert.equal(clone.text, 'original');
+  assert.equal(clone.width, 80);
+  clone.setText('');
+  const nested = vm.addClone(target, clone)!;
+  assert.equal(nested.text, 'original');
+  assert.equal(nested.width, 80);
+  target.entity.setText(' ');
+  const whitespace = vm.addClone(target, target.entity)!;
+  assert.equal(whitespace.text, ' ');
+  assert.equal(whitespace.width, 10);
+  const empty = vm.targets[1]!;
+  empty.entity.setText('');
+  const nameFallback = vm.addClone(empty, empty.entity)!;
+  assert.equal(nameFallback.text, 'fallback');
+  assert.equal(nameFallback.width, 80);
+  vm.stop();
+});

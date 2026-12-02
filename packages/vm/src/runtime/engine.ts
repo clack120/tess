@@ -564,6 +564,7 @@ export class Vm implements Project {
         String(raw.rotateMethod ?? 'free'),
       );
       target.index = index;
+      target.initialText = String(raw.text || target.name);
       this.generatedTargets.add(target);
       const sprite = (raw.sprite as { pictures?: Picture[]; sounds?: Sound[] }) ?? {};
       target.pictures = (sprite.pictures ?? []).map((picture) => ({

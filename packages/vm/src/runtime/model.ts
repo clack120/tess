@@ -482,6 +482,8 @@ export class Target {
   readonly name: string;
   readonly objectType: 'sprite' | 'textBox';
   readonly sceneId: string;
+  // Entry keeps the object's original text separately from the live entity.
+  initialText = '';
   rotateMethod: string;
   pictures: Picture[] = [];
   sounds: Sound[] = [];
@@ -545,7 +547,7 @@ export class Target {
     clone.visible = source.visible;
     clone.picture = source.picture;
     clone.effect = { ...source.effect };
-    clone.text = source.text;
+    clone.text = clone.type === 'textBox' ? source.text || this.initialText || this.name : source.text;
     clone.colour = source.colour;
     clone.bgColor = source.bgColor;
     clone.fontSize = source.fontSize;
@@ -556,6 +558,7 @@ export class Target {
     clone.strike = source.strike;
     clone.textAlign = source.textAlign;
     clone.lineBreak = source.lineBreak;
+    if (clone.type === 'textBox') clone.measure(false);
     if (source.brush) {
       clone.brush = {
         ...newBrush(),
