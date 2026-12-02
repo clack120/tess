@@ -297,3 +297,228 @@ test('an offline welcome installs the snapshot before closing the connection', a
   assert.equal(socket.readyState, 3);
   assert.equal((cloud as any).ws, null);
 });
+
+test('streamed welcome acknowledges chunks and replays pre-snapshot actions in sequence', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent: string[] = [];
+    url: string;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(url: string) { this.url = url; }
+    send(data: string) { this.sent.push(data); }
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['a', 'a'], ['l', 'l']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 1000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  assert.ok(socket.url.includes('&stream=1&'));
+  const message = (name: string, value?: unknown, ack = '') => socket.onmessage!({ data: '42' + ack + JSON.stringify(value === undefined ? [name] : [name, value]) });
+  message('action', { seq: 12, id: 'l', variableType: 'list', type: 'append', key: 'existing', data: 'already in snapshot' });
+  message('action', { seq: 11, id: 'a', variableType: 'variable', type: 'set', value: 11 });
+  message('action', { seq: 11, id: 'a', variableType: 'variable', type: 'set', value: 999 });
+  message('welcome:begin', { seq: 10, variables: [{ id: 'a', variableType: 'variable', value: 10 }, { id: 'l', variableType: 'list' }] });
+  message('welcome:chunk', { id: 'l', seq: 12, keys: ['existing'], values: ['already in snapshot'] }, '7');
+  message('welcome:chunk', { id: 'l', seq: 12, keys: [], values: [] }, '8');
+  message('welcome:chunk', { id: 'unknown', seq: 12 }, '9');
+  message('welcome:chunk', undefined, '10');
+  assert.deepEqual(socket.sent, ['437[]', '438[]', '439[]', '4310[]']);
+  assert.equal(cloud.read('a'), undefined, 'partial snapshot is not exposed');
+  message('action', { seq: 13, id: 'l', variableType: 'list', type: 'append', key: 'after', data: 'after snapshot' });
+  message('welcome:end');
+  await connecting;
+  assert.equal(cloud.read('a'), 11);
+  assert.deepEqual(cloud.read('l'), [{ key: 'existing', data: 'already in snapshot' }, { key: 'after', data: 'after snapshot' }]);
+  message('action', { seq: 12, id: 'l', variableType: 'list', type: 'append', key: 'existing', data: 'already in snapshot' });
+  assert.equal((cloud.read('l') as any[]).length, 2, 'late action covered by list snapshot is ignored');
+  message('action', { seq: 13, id: 'l', variableType: 'list', type: 'append', key: 'after', data: 'after snapshot' });
+  assert.equal((cloud.read('l') as any[]).length, 2, 'already replayed sequenced action is ignored');
+});
+
+test('legacy welcome deduplicates buffered list inserts already in its snapshot', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(_data: string) {}
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['l', 'l']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 1000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  const message = (name: string, value: unknown) => socket.onmessage!({ data: '42' + JSON.stringify([name, value]) });
+  message('action', { id: 'l', variableType: 'list', type: 'append', key: 'one', data: 1 });
+  message('action', { id: 'l', variableType: 'list', type: 'append', key: 'one', data: 1 });
+  message('action', { id: 'l', variableType: 'list', type: 'append', key: 'two', data: 2 });
+  message('welcome', { variables: [{ id: 'l', variableType: 'list', array: [{ key: 'one', data: 1 }] }] });
+  await connecting;
+  assert.deepEqual(cloud.read('l'), [{ key: 'one', data: 1 }, { key: 'two', data: 2 }]);
+});
+
+test('a pre-welcome sequence gap waits for the missing action before releasing connect', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(_data: string) {}
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['a', 'a']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 3000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  const message = (name: string, value: unknown) => socket.onmessage!({ data: '42' + JSON.stringify([name, value]) });
+  message('action', { seq: 12, id: 'a', variableType: 'variable', type: 'set', value: 12 });
+  message('welcome', { seq: 10, variables: [{ id: 'a', variableType: 'variable', value: 10 }] });
+  let connected = false;
+  void connecting.then(() => { connected = true; });
+  await Promise.resolve();
+  assert.equal(connected, false);
+  assert.equal(cloud.read('a'), 10);
+  message('action', { seq: 11, id: 'a', variableType: 'variable', type: 'set', value: 11 });
+  await connecting;
+  assert.equal(cloud.read('a'), 12);
+});
+
+test('mixed sequenced and legacy pre-welcome actions retain applicable arrival order', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(_data: string) {}
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['a', 'a']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 1000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  const message = (name: string, value: unknown) => socket.onmessage!({ data: '42' + JSON.stringify([name, value]) });
+  message('action', { seq: 11, id: 'a', variableType: 'variable', type: 'set', value: 11 });
+  message('action', { id: 'a', variableType: 'variable', type: 'set', value: 99 });
+  message('welcome', { seq: 10, variables: [{ id: 'a', variableType: 'variable', value: 10 }] });
+  await connecting;
+  assert.equal(cloud.read('a'), 99);
+});
+
+test('malformed or interrupted welcome chunks never install a partial snapshot', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent: string[] = [];
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(data: string) { this.sent.push(data); }
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['l', 'l']]);
+  for (const reason of ['invalid', 'dispose', 'timeout'] as const) {
+    const cloud = new CloudClient('work', '', [{ id: 'l', variableType: 'list', array: [{ key: 'old', data: 1 }] }], ids, ids, new Map(), reason === 'timeout' ? 40 : 1000);
+    const connecting = cloud.connect();
+    for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    const socket = (cloud as any).ws as Socket;
+    const message = socket.onmessage!;
+    message({ data: '42' + JSON.stringify(['welcome:begin', { variables: [{ id: 'l', variableType: 'list' }] }]) });
+    message({ data: '421' + JSON.stringify(['welcome:chunk', { id: 'l', keys: ['new'], values: [2] }]) });
+    assert.deepEqual(socket.sent, ['431[]']);
+    if (reason === 'invalid') message({ data: '422' + JSON.stringify(['welcome:chunk', { id: 'l', keys: ['bad'], values: [] }]) });
+    if (reason === 'dispose') cloud.dispose();
+    await connecting;
+    assert.equal(socket.readyState, 3, reason);
+    message({ data: '42' + JSON.stringify(['welcome:end']) });
+    assert.deepEqual(cloud.read('l'), [{ key: 'old', data: 1 }], reason);
+    assert.deepEqual(socket.sent, ['431[]'], 'invalid chunk is not acknowledged');
+    cloud.dispose();
+  }
+});
+
+test('stream progress renews the welcome timeout without reordering list chunks', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent: string[] = [];
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(data: string) { this.sent.push(data); }
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['l', 'l']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 1000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  const message = (name: string, data?: unknown, ack = '') => socket.onmessage!({ data: '42' + ack + JSON.stringify(data === undefined ? [name] : [name, data]) });
+  message('welcome:begin', { variables: [{ id: 'l', variableType: 'list' }] });
+  await new Promise(resolve => setTimeout(resolve, 600));
+  message('welcome:chunk', { id: 'l', keys: ['second'], values: [2] }, '1');
+  await new Promise(resolve => setTimeout(resolve, 600));
+  message('welcome:chunk', { id: 'l', keys: ['first'], values: [1] }, '2');
+  message('welcome:end');
+  await connecting;
+  assert.equal(socket.readyState, 1, 'progress prevents a false welcome timeout');
+  assert.deepEqual(socket.sent, ['431[]', '432[]']);
+  assert.deepEqual(cloud.read('l'), [{ key: 'second', data: 2 }, { key: 'first', data: 1 }], 'chunks retain wire order');
+});
+
+test('a lost initial sequence eventually releases the queued action', async t => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: ((error: unknown) => void) | null = null;
+    constructor(_url: string) {}
+    send(_data: string) {}
+    close() { this.readyState = 3; }
+  }
+  stub(t, globalThis, 'WebSocket', Socket);
+  stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'fixture' } } })));
+  const ids = new Map([['a', 'a']]);
+  const cloud = new CloudClient('work', '', [], ids, ids, new Map(), 3000);
+  t.after(() => cloud.dispose());
+  const connecting = cloud.connect();
+  for (let i = 0; i < 50 && !(cloud as any).ws; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const socket = (cloud as any).ws as Socket;
+  const message = (name: string, value: unknown) => socket.onmessage!({ data: '42' + JSON.stringify([name, value]) });
+  message('action', { seq: 12, id: 'a', variableType: 'variable', type: 'set', value: 12 });
+  message('welcome', { seq: 10, variables: [{ id: 'a', variableType: 'variable', value: 10 }] });
+  await connecting;
+  assert.equal(cloud.read('a'), 12);
+});

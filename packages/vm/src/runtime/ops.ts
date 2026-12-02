@@ -1771,6 +1771,11 @@ export function createOps(vm: Vm) {
     objectProperty(entity: Entity, targetId: string, property: string): string | number {
       const target = targetId === 'self' ? entity : entityFor(targetId);
       if (!target) {
+        // Entry dereferences the selected entity for supported properties.
+        // A deleted object stops the containing script rather than reporting 0.
+        if (['x', 'y', 'rotation', 'direction', 'picture_index', 'size', 'picture_name'].includes(property)) {
+          throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'coordinate_object', { target: targetId }, 'missing_object');
+        }
         return 0;
       }
       switch (property) {

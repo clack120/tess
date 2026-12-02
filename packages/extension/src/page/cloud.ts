@@ -62,11 +62,23 @@ export class CloudClient implements VariableStore {
     return new Promise(resolve => {
       let settled = false;
       let socket: WebSocket | null = null;
+      // Entry queues broadcasts until the initial snapshot is installed.
+      let pending: any[] | null = [];
+      let snapshotSequence = 0;
+      let welcomeSequence = 0;
+      let snapshotSequences: Record<string, number> = {};
+      let welcomed = false;
+      let offline = false;
+      let gapTimer: ReturnType<typeof setTimeout> | undefined;
+      const held = new Map<number, any>();
+      let incoming: { variables: any[]; lists: Record<string, any[]>; isOffline: boolean; seq: number; snapshotSeq: Record<string, number> } | null = null;
       const request = new AbortController();
       const finish = (ready: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearTimeout(gapTimer);
+        pending = null;
         this.controller.signal.removeEventListener('abort', aborted);
         if (!ready) {
           request.abort();
@@ -81,8 +93,62 @@ export class CloudClient implements VariableStore {
         resolve();
       };
       const aborted = () => finish(false);
-      const timer = setTimeout(() => finish(false), this.connectTimeoutMs);
+      let timer = setTimeout(() => finish(false), this.connectTimeoutMs);
       this.controller.signal.addEventListener('abort', aborted, { once: true });
+      const progress = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => finish(false), this.connectTimeoutMs);
+      };
+      const replay = (skipGap = false) => {
+        if (!welcomed || !pending || settled) return;
+        clearTimeout(gapTimer);
+        gapTimer = undefined;
+        const apply = (action: any) => {
+          try { this.handleAction(action); }
+          catch { console.warn('Cloud action could not be applied'); }
+        };
+        const drain = (allowGap: boolean) => {
+          while (held.size) {
+            let next = snapshotSequence + 1;
+            if (!held.has(next)) {
+              if (!allowGap) return;
+              next = Infinity;
+              for (const sequence of held.keys()) if (sequence < next) next = sequence;
+            }
+            allowGap = false;
+            const action = held.get(next);
+            held.delete(next);
+            snapshotSequence = next;
+            if (!(next <= (snapshotSequences[String(action.id)] ?? 0))) apply(action);
+          }
+        };
+        // Unsequenced legacy operations keep arrival order relative to any
+        // sequenced operation that can already be applied.
+        for (const action of pending.splice(0)) {
+          if (snapshotSequence && Number.isSafeInteger(action?.seq) && action.seq > 0) {
+            if (action.seq > snapshotSequence && !held.has(action.seq)) held.set(action.seq, action);
+            drain(false);
+          } else if (!this.initialListActionApplied(action)) apply(action);
+        }
+        drain(skipGap);
+        if (held.size) {
+          gapTimer = setTimeout(() => replay(true), 1500);
+          return;
+        }
+        finish(true);
+        if (offline) this.dispose();
+      };
+      const welcome = (payload: any) => {
+        if (welcomed || settled) return;
+        incoming = null;
+        this.handleWelcome(payload);
+        snapshotSequence = Number.isSafeInteger(payload.seq) && payload.seq > 0 ? payload.seq : 0;
+        welcomeSequence = snapshotSequence;
+        snapshotSequences = payload.snapshotSeq && typeof payload.snapshotSeq === 'object' ? payload.snapshotSeq : {};
+        welcomed = true;
+        offline = !!payload.isOffline;
+        replay();
+      };
       void (async () => {
         try {
           const response = await fetch("https://playentry.org/graphql/GET_CLOUD_SERVER_INFO", {
@@ -114,7 +180,7 @@ export class CloudClient implements VariableStore {
           if (!baseUrl.includes('/cv')) {
             baseUrl = baseUrl.replace(/\/$/, '') + '/cv';
           }
-          const wsUrl = baseUrl + `/?type=undefined&q=${info.query}&EIO=3&transport=websocket`;
+          const wsUrl = baseUrl + `/?type=undefined&q=${info.query}&stream=1&EIO=3&transport=websocket`;
       
           socket = new WebSocket(wsUrl);
           this.ws = socket;
@@ -147,11 +213,48 @@ export class CloudClient implements VariableStore {
                   try {
                     const arr = JSON.parse(msg.slice(bracketIdx));
                     if (arr[0] === 'welcome' && arr[1]) {
-                      this.handleWelcome(arr[1]);
-                      finish(true);
-                      if (arr[1].isOffline) this.dispose();
+                      welcome(arr[1]);
+                    } else if (arr[0] === 'welcome:begin' && arr[1] && !welcomed) {
+                      const variables = Array.isArray(arr[1].variables) ? arr[1].variables : [];
+                      const lists: Record<string, any[]> = Object.create(null);
+                      for (const variable of variables) {
+                        if (variable.variableType === 'list') {
+                          variable.array = [];
+                          lists[String(variable.id)] = variable.array;
+                        }
+                      }
+                      incoming = { variables, lists, isOffline: !!arr[1].isOffline, seq: arr[1].seq, snapshotSeq: Object.create(null) };
+                      progress();
+                    } else if (arr[0] === 'welcome:chunk' && !welcomed) {
+                      const chunk = arr[1] ?? {};
+                      const list = incoming?.lists[String(chunk.id)];
+                      const keys = chunk.keys === undefined ? [] : chunk.keys;
+                      const values = chunk.values === undefined ? [] : chunk.values;
+                      if (!incoming || !Array.isArray(keys) || !Array.isArray(values) || keys.length !== values.length) {
+                        finish(false);
+                        return;
+                      }
+                      if (list) {
+                        incoming.snapshotSeq[String(chunk.id)] = chunk.seq;
+                        for (let index = 0; index < keys.length; index++) list.push({ key: keys[index], data: values[index] });
+                      }
+                      // Socket.IO event callbacks use an ACK packet with the same id.
+                      const ack = /^42(\d+)\[/.exec(msg);
+                      if (ack && this.ws?.readyState === WebSocket.OPEN) this.ws.send(`43${ack[1]}[]`);
+                      progress();
+                    } else if (arr[0] === 'welcome:end' && incoming && !welcomed) {
+                      const snapshot = incoming;
+                      incoming = null;
+                      welcome(snapshot);
                     } else if (arr[0] === 'action' && arr[1]) {
-                      this.handleAction(arr[1]);
+                      if (pending) { pending.push(arr[1]); replay(); }
+                      else {
+                        const seq = arr[1].seq;
+                        // Operations already represented by the initial snapshot
+                        // can arrive after welcome:end on streamed connections.
+                        if (!(welcomeSequence > 0 && Number.isSafeInteger(seq) && seq > 0 &&
+                          (seq <= snapshotSequence || seq <= (snapshotSequences[String(arr[1].id)] ?? 0)))) this.handleAction(arr[1]);
+                      }
                     } else if (arr[0] === 'reset' && arr[1]) {
                       this.handleWelcome({ variables: arr[1] });
                     } else if (arr[0] === 'check') {
@@ -255,6 +358,16 @@ export class CloudClient implements VariableStore {
       }
       this.onRemoteChange?.(entropyId);
     }
+  }
+
+  // Before welcome, a legacy server may both include a list item in its
+  // snapshot and broadcast its insertion. Keys identify the duplicate.
+  private initialListActionApplied(action: any): boolean {
+    if (action?.variableType !== 'list' || (action.type !== 'append' && action.type !== 'insert') || !action.key) return false;
+    const entropyId = this.entryIdToEntropyId.get(String(action.id))
+      ?? (action._id ? this.entryIdToEntropyId.get(String(action._id)) : undefined);
+    const list = entropyId ? this.values.get(entropyId) : undefined;
+    return Array.isArray(list) && list.some(item => item.key === action.key);
   }
 
   read(key: string): VariableValue | Array<{ data: VariableValue }> | undefined {
