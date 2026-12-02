@@ -130,6 +130,83 @@ test('없는 주소는 404 를 준다', async () => {
   });
 });
 
+test('an expansion proxy failure before headers returns 502', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error('upstream unavailable'); }) as typeof fetch;
+  try {
+    await withServer({}, async (server: any) => {
+      assert.equal(await rawStatus(server.url, '/api/expansionBlock/example'), 502);
+      assert.equal(await rawStatus(server.url, '/project.json'), 200);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('an expansion proxy body failure closes only that response and keeps the server running', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    assert.match(String(url), /^https:\/\/playentry\.org\/api\/expansionBlock\//);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'));
+        setTimeout(() => controller.error(new Error('upstream body timed out')), 30);
+      },
+    });
+    return new Response(body, { headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    await withServer({}, async (server: any) => {
+      const result = await new Promise<{ status: number; data: string; aborted: boolean }>((resolve, reject) => {
+        http.get(new URL('/api/expansionBlock/example', server.url), response => {
+          let data = '';
+          response.setEncoding('utf8');
+          response.on('data', chunk => { data += chunk; });
+          response.on('end', () => resolve({ status: response.statusCode ?? 0, data, aborted: false }));
+          response.on('aborted', () => resolve({ status: response.statusCode ?? 0, data, aborted: true }));
+          response.on('error', () => {});
+        }).on('error', reject);
+      });
+      assert.deepEqual(result, { status: 200, data: 'partial', aborted: true });
+      assert.equal(await rawStatus(server.url, '/project.json'), 200);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('closing an expansion proxy response cancels its upstream body', async () => {
+  const originalFetch = globalThis.fetch;
+  let cancelled!: () => void;
+  const cancellation = new Promise<void>(resolve => { cancelled = resolve; });
+  globalThis.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('partial')); },
+    cancel() { cancelled(); },
+  }))) as typeof fetch;
+  try {
+    await withServer({}, async (server: any) => {
+      await new Promise<void>((resolve, reject) => {
+        const request = http.get(new URL('/api/expansionBlock/example', server.url), response => {
+          response.once('data', () => { response.destroy(); resolve(); });
+          response.on('error', () => {});
+        });
+        request.on('error', reject);
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([cancellation, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('upstream was not cancelled')), 1000);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+      assert.equal(await rawStatus(server.url, '/project.json'), 200);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('로컬 실행 서버는 외부 Host 와 Origin 을 거절한다', async () => {
   await withServer({}, async (server: any) => {
     assert.equal(await rawStatus(server.url, '/project.json', { host: 'work.example' }), 403);

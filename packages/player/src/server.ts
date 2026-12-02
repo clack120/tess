@@ -268,9 +268,17 @@ async function proxyEntryApi(request: http.IncomingMessage, response: http.Serve
       'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
       'cache-control': 'no-store',
     });
-    Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(response);
+    const stream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+    // A response can fail after fetch has resolved (for example, its timeout
+    // may fire while the body is still streaming). The HTTP status has already
+    // been sent, so terminate the incomplete response instead of sending a
+    // second status or allowing an unhandled stream error to crash the server.
+    stream.on('error', () => response.destroy());
+    response.on('close', () => stream.destroy());
+    stream.pipe(response);
   } catch (error) {
-    send(response, 502, '.txt', `확장 데이터 요청을 playentry.org 로 보내지 못했습니다: ${(error as Error).message}`);
+    if (response.headersSent) response.destroy();
+    else send(response, 502, '.txt', `확장 데이터 요청을 playentry.org 로 보내지 못했습니다: ${(error as Error).message}`);
   }
 }
 

@@ -1092,12 +1092,13 @@ export class Vm implements Project {
     return this.targets.filter((target) => target.sceneId === scene);
   }
 
-  readStore(): void {
-    this.written.clear();
+  readStore(id?: string): void {
+    if (id === undefined) this.written.clear();
     if (!this.store) {
       return;
     }
     for (const variable of this.storedVars) {
+      if (id !== undefined && variable.id !== id) continue;
       const saved = this.store.read(variable.id);
       if (saved === undefined) {
         continue;

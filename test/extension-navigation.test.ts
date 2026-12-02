@@ -259,3 +259,49 @@ test('a player releases its timer when its root disappears or the page changes',
   assert.equal(nextPlayer.isConnected, false);
   assert.equal(timers.size, 0);
 });
+
+test('a player catches up cloud changes received while assets are still loading', async t => {
+  const dom = new JSDOM('<!doctype html><div id="host"></div>', {
+    url: 'https://example.test/project/first', runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  const w = dom.window as any;
+  t.after(() => w.close());
+  const source = stripTypes(fs.readFileSync(new URL('../packages/extension/src/page/player.ts', import.meta.url), 'utf8'))
+    .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  w.eval(`(() => {
+    const ASK_FIELD_STYLE='', CHART_WINDOW_STYLE='', EXTRAS_DIALOG_STYLE='';
+    const setAssetCache=()=>{}, thumbUrl=()=>null, signedInUser=()=>null, speechServer='';
+    const bridgeSaveStore=()=>null;
+    const fetchWork=async()=>({name:'work',variables:[{id:'a',_id:'a',isRealTime:true}],objects:[]});
+    const mountInspector=()=>({dispose(){},syncHost(){}});
+    class CloudClient {
+      constructor(){this.value=0;window.testCloud=this;}
+      async connect(){} read(){return this.value;} write(){}
+      setChangeListener(listener){this.listener=listener;}
+      remote(value){this.value=value;this.listener?.('a');}
+      dispose(){this.listener=null;}
+    }
+    const boot=async options=>{
+      window.testAutoStart=options.autoStart;
+      const vm={state:'stop',boost:true,unknownBlocks:new Map(),mouseX:0,mouseY:0,extras:{uses:{}},
+        value:options.store.read('a'), readStore(){this.value=options.store.read('a');}};
+      window.testVm=vm;
+      await new Promise(resolve=>{window.finishBoot=resolve;});
+      return {vm,dispose(){},start(){},stop(){},pause(){}};
+    };
+    ${source}
+    window.testPlayer=mountPlayer(document.getElementById('host'), 'first');
+  })()`);
+  for (let i = 0; i < 100 && !w.finishBoot; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(w.finishBoot, 'boot reached asset preparation');
+  assert.equal(w.testAutoStart, false);
+  assert.equal(w.testVm.value, 0);
+  assert.equal(w.document.querySelector('.entropy-start').hidden, true);
+  w.testCloud.remote(7);
+  assert.equal(w.testVm.value, 0, 'the listener is not installed yet');
+  w.finishBoot();
+  for (let i = 0; i < 100 && w.document.querySelector('.entropy-start').hidden; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(w.document.querySelector('.entropy-start').hidden, false);
+  assert.equal(w.testVm.value, 7, 'remote value is refreshed before the start button appears');
+  w.testPlayer.dispose();
+});

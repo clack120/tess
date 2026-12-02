@@ -30,8 +30,12 @@ test('repeated cloud handshakes leave one heartbeat and disposal removes socket 
   stub(t, globalThis, 'fetch', async () => new Response(JSON.stringify({ data: { cloudServerInfo: { url: 'https://example.test', query: 'test' } } })));
   global(t, 'WebSocket', class { onmessage: any; onclose: any; onerror: any; closed = false;
     constructor() { socket = this; } send() {} close() { this.closed = true; } });
-  const client = cloud(); await client.connect();
+  const client = cloud(), pending = client.connect();
+  for (let i = 0; i < 50 && !socket; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(socket, 'socket created before welcome');
   for (let i = 0; i < 20; i++) socket.onmessage({ data: '0{"pingInterval":1000}' });
+  socket.onmessage({ data: '42["welcome",{"variables":[]}]' });
+  await pending;
   assert.equal(timers.size, 1);
   client.dispose(); client.dispose();
   assert.equal(timers.size, 0); assert.equal(socket.closed, true);

@@ -378,7 +378,7 @@ async function prepare(entry: Editor, snapshot: EditorSnapshot): Promise<void> {
           (window as any).Entry.toast?.alert('실행 오류', error.message);
         };
       }
-      current.cloud.setChangeListener(() => current.handle?.vm.readStore());
+      current.cloud.setChangeListener((id) => current.handle?.vm.readStore(id));
       current.source = source;
       current.status.hidden = true;
       traceEditor('ready');

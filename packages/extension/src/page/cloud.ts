@@ -3,12 +3,14 @@ import type { VariableValue } from '../../../vm/src/runtime/model.ts';
 
 export class CloudClient implements VariableStore {
   private ws: WebSocket | null = null;
+  private connectTask: Promise<void> | null = null;
   private pingTimer: number = 0;
   private msgId: number = 0;
   private readonly projectId: string;
   private values = new Map<string, any>();
-  private onRemoteChange?: () => void;
+  private onRemoteChange?: (id?: string) => void;
   private readonly csrfToken: string;
+  private readonly connectTimeoutMs: number;
   private entropyIdToEntryId: Map<string, string>;
   private entryIdToEntropyId: Map<string, string>;
   private variableMongoIds: Map<string, string>;
@@ -20,10 +22,12 @@ export class CloudClient implements VariableStore {
     initialVariables: any[],
     entropyIdToEntryId: Map<string, string>,
     entryIdToEntropyId: Map<string, string>,
-    variableMongoIds: Map<string, string>
+    variableMongoIds: Map<string, string>,
+    connectTimeoutMs = 15000,
   ) {
     this.projectId = projectId;
     this.csrfToken = csrfToken;
+    this.connectTimeoutMs = connectTimeoutMs;
     this.entropyIdToEntryId = entropyIdToEntryId;
     this.entryIdToEntropyId = entryIdToEntropyId;
     this.variableMongoIds = variableMongoIds;
@@ -45,100 +49,144 @@ export class CloudClient implements VariableStore {
     }
   }
 
-  async connect() {
-    if (!this.entropyIdToEntryId.size || this.controller.signal.aborted || this.ws) return;
-    try {
-      const response = await fetch("https://playentry.org/graphql/GET_CLOUD_SERVER_INFO", {
-        method: "POST",
-        credentials: "include",
-        signal: this.controller.signal,
-        headers: {
-          "content-type": "application/json",
-          "csrf-token": this.csrfToken
-        },
-        body: JSON.stringify({
-          query: `
-            query GET_CLOUD_SERVER_INFO($id: ID!) {
-                cloudServerInfo(id: $id) {
-                    url
-                    query
-                }
-            }
-          `,
-          variables: { id: this.projectId }
-        })
-      });
-      const data = await response.json();
-      if (this.controller.signal.aborted) return;
-      const info = data?.data?.cloudServerInfo;
-      if (!info || !info.url || !info.query) return;
-      
-      let baseUrl = info.url.replace(/^http/, 'ws');
-      if (!baseUrl.includes('/cv')) {
-        baseUrl = baseUrl.replace(/\/$/, '') + '/cv';
-      }
-      const wsUrl = baseUrl + `/?type=undefined&q=${info.query}&EIO=3&transport=websocket`;
-      
-      this.ws = new WebSocket(wsUrl);
-
-      this.ws.onmessage = (event) => {
-        const msg = String(event.data);
-        if (msg.startsWith('0')) {
-          const packet = JSON.parse(msg.slice(1));
-          
-          // Send 40 to open the Socket.IO namespace after the Engine.IO handshake.
-          this.ws?.send('40');
-
-          if (packet.pingInterval) {
-            clearInterval(this.pingTimer);
-            this.pingTimer = window.setInterval(() => {
-              if (this.ws?.readyState === WebSocket.OPEN) {
-                this.ws.send('2');
-              }
-            }, packet.pingInterval);
-          }
-        } else if (msg === '3') {
-        } else if (msg === '2') {
-          if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('3');
-        } else if (msg.startsWith('4')) {
-          const type = msg.charAt(1);
-          if (type === '2') {
-            const bracketIdx = msg.indexOf('[');
-            if (bracketIdx !== -1) {
-              try {
-                const arr = JSON.parse(msg.slice(bracketIdx));
-                if (arr[0] === 'welcome' && arr[1]) {
-                  this.handleWelcome(arr[1]);
-                  if (arr[1].isOffline) this.dispose();
-                } else if (arr[0] === 'action' && arr[1]) {
-                  this.handleAction(arr[1]);
-                } else if (arr[0] === 'reset' && arr[1]) {
-                  this.handleWelcome({ variables: arr[1] });
-                } else if (arr[0] === 'check') {
-                  if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('42' + JSON.stringify(['imAlive', arr[1]]));
-                } else if (arr[0] === 'changeMode' && arr[1] === 'offline') {
-                  this.dispose();
-                }
-                
-              } catch (e) {
-                console.error('Cloud parsing error', e);
-              }
-            }
-          }
-        }
-      };
-
-      this.ws.onerror = (e) => console.error("[CloudClient] Socket error", e);
-
-      this.ws.onclose = () => {
-        clearInterval(this.pingTimer);
-      };
-    } catch (e) {
-      if (!this.controller.signal.aborted) console.warn("Cloud connect error", e);
-    }
+  connect(): Promise<void> {
+    if (this.connectTask) return this.connectTask;
+    if (!this.entropyIdToEntryId.size || this.controller.signal.aborted || this.ws) return Promise.resolve();
+    const task = this.connectOnce();
+    this.connectTask = task;
+    void task.then(() => { if (this.connectTask === task) this.connectTask = null; });
+    return task;
   }
 
-  setChangeListener(listener: () => void) {
+  private connectOnce(): Promise<void> {
+    return new Promise(resolve => {
+      let settled = false;
+      let socket: WebSocket | null = null;
+      const request = new AbortController();
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.controller.signal.removeEventListener('abort', aborted);
+        if (!ready) {
+          request.abort();
+          clearInterval(this.pingTimer);
+          this.pingTimer = 0;
+          if (socket) {
+            socket.onmessage = null; socket.onerror = null; socket.onclose = null;
+            if (this.ws === socket) this.ws = null;
+            socket.close();
+          }
+        }
+        resolve();
+      };
+      const aborted = () => finish(false);
+      const timer = setTimeout(() => finish(false), this.connectTimeoutMs);
+      this.controller.signal.addEventListener('abort', aborted, { once: true });
+      void (async () => {
+        try {
+          const response = await fetch("https://playentry.org/graphql/GET_CLOUD_SERVER_INFO", {
+            method: "POST",
+            credentials: "include",
+            signal: request.signal,
+            headers: {
+              "content-type": "application/json",
+              "csrf-token": this.csrfToken
+            },
+            body: JSON.stringify({
+              query: `
+                query GET_CLOUD_SERVER_INFO($id: ID!) {
+                    cloudServerInfo(id: $id) {
+                        url
+                        query
+                    }
+                }
+              `,
+              variables: { id: this.projectId }
+            })
+          });
+          const data = await response.json();
+          if (settled || this.controller.signal.aborted) return;
+          const info = data?.data?.cloudServerInfo;
+          if (!info || !info.url || !info.query) { finish(false); return; }
+      
+          let baseUrl = info.url.replace(/^http/, 'ws');
+          if (!baseUrl.includes('/cv')) {
+            baseUrl = baseUrl.replace(/\/$/, '') + '/cv';
+          }
+          const wsUrl = baseUrl + `/?type=undefined&q=${info.query}&EIO=3&transport=websocket`;
+      
+          socket = new WebSocket(wsUrl);
+          this.ws = socket;
+
+          this.ws.onmessage = (event) => {
+            if (this.ws !== socket || this.controller.signal.aborted) return;
+            const msg = String(event.data);
+            if (msg.startsWith('0')) {
+              const packet = JSON.parse(msg.slice(1));
+          
+              // Send 40 to open the Socket.IO namespace after the Engine.IO handshake.
+              this.ws?.send('40');
+
+              if (packet.pingInterval) {
+                clearInterval(this.pingTimer);
+                this.pingTimer = window.setInterval(() => {
+                  if (this.ws?.readyState === WebSocket.OPEN) {
+                    this.ws.send('2');
+                  }
+                }, packet.pingInterval);
+              }
+            } else if (msg === '3') {
+            } else if (msg === '2') {
+              if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('3');
+            } else if (msg.startsWith('4')) {
+              const type = msg.charAt(1);
+              if (type === '2') {
+                const bracketIdx = msg.indexOf('[');
+                if (bracketIdx !== -1) {
+                  try {
+                    const arr = JSON.parse(msg.slice(bracketIdx));
+                    if (arr[0] === 'welcome' && arr[1]) {
+                      this.handleWelcome(arr[1]);
+                      finish(true);
+                      if (arr[1].isOffline) this.dispose();
+                    } else if (arr[0] === 'action' && arr[1]) {
+                      this.handleAction(arr[1]);
+                    } else if (arr[0] === 'reset' && arr[1]) {
+                      this.handleWelcome({ variables: arr[1] });
+                    } else if (arr[0] === 'check') {
+                      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('42' + JSON.stringify(['imAlive', arr[1]]));
+                    } else if (arr[0] === 'changeMode' && arr[1] === 'offline') {
+                      finish(false);
+                      this.dispose();
+                    } else if (arr[0] === 'blocked') {
+                      finish(false);
+                    }
+                
+                  } catch (e) {
+                    console.error('Cloud parsing error', e);
+                  }
+                }
+              }
+            }
+          };
+
+          this.ws.onerror = (e) => { console.error("[CloudClient] Socket error", e); finish(false); };
+
+          this.ws.onclose = () => {
+            clearInterval(this.pingTimer);
+            if (this.ws === socket) this.ws = null;
+            finish(false);
+          };
+        } catch (e) {
+          if (!settled && !this.controller.signal.aborted) console.warn("Cloud connect error", e);
+          finish(false);
+        }
+      })();
+    });
+  }
+
+  setChangeListener(listener: (id?: string) => void) {
     this.onRemoteChange = listener;
   }
 
@@ -183,7 +231,7 @@ export class CloudClient implements VariableStore {
     if (action.variableType === 'variable' || action.variableType === 'slide') {
       if (action.type === 'set') {
         this.values.set(entropyId, action.value ?? action.data);
-        this.onRemoteChange?.();
+        this.onRemoteChange?.(entropyId);
       }
     } else if (action.variableType === 'list') {
       let arr = this.values.get(entropyId) as any[] | undefined;
@@ -205,7 +253,7 @@ export class CloudClient implements VariableStore {
           if (action.newKey) arr[index].key = action.newKey;
         }
       }
-      this.onRemoteChange?.();
+      this.onRemoteChange?.(entropyId);
     }
   }
 

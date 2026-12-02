@@ -6,6 +6,7 @@ import { offlineUser } from './user.ts';
 import { offlineFonts } from './font-search.ts';
 import { uniqueAssetSuffix } from './asset-lookup.ts';
 import { decodeOfflineBase64 } from './base64.ts';
+import { setLocalPixiImageLookup } from '../web/local-pixi-asset.ts';
 
 declare const OFFLINE_BUILTINS: Record<string, string>;
 
@@ -25,6 +26,7 @@ let controller: AbortController | undefined;
 let generation = 0;
 let media = new Map<string, { data: Uint8Array; type: string }>();
 let model = new Map<string, Uint8Array>();
+setLocalPixiImageLookup(url => media.get(new URL(url, document.baseURI).href));
 
 const decode = decodeOfflineBase64;
 // Decode optional AI runtimes only when a work first needs them. The getter

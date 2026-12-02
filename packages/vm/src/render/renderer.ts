@@ -25,6 +25,7 @@ import { Overlay, type TableLike } from './overlay.ts';
 import { entityBounds, type Rect } from '../collision/detect.ts';
 import { fillParts } from './fill.ts';
 import { fetchAsset } from '../web/fetch-retry.ts';
+import { fetchPixiAsset } from '../web/local-pixi-asset.ts';
 import { loadYield } from '../web/load-yield.ts';
 import { isSegment, SegmentBatch, SEGMENT_FLOOR } from './segments.ts';
 import { configureSwiftShaderBatching } from './batch-textures.ts';
@@ -48,7 +49,7 @@ function routePixiFetch(): void {
   Assets.setPreferences?.({ preferWorkers: false });
   const base = DOMAdapter.get();
   DOMAdapter.set({ ...base, fetch: (url: RequestInfo, options?: RequestInit) =>
-    typeof url === 'string' ? fetchAsset(url, options?.signal ?? undefined) : base.fetch(url, options) });
+    typeof url === 'string' ? fetchPixiAsset(url, options?.signal ?? undefined) : base.fetch(url, options) });
 }
 
 interface Ink {

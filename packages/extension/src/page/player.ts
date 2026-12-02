@@ -383,9 +383,13 @@ export function mountPlayer(
             : "읽어들이는 중";
         },
       });
-      cloud.setChangeListener(() => {
-        handle?.vm.readStore();
+      cloud.setChangeListener((id) => {
+        handle?.vm.readStore(id);
       });
+      // A remote action can arrive while boot is still preparing assets, after
+      // its initial store read but before the listener above was installed.
+      // The player has not started yet, so it is safe to catch up all values.
+      handle.vm.readStore();
 
     } catch (error) {
       if (disposed) return;
