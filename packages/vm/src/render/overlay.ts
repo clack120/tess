@@ -83,6 +83,7 @@ interface DialogView {
   text: Text;
   message: string;
   mode: string;
+  notchGeometry: [string, string, string, number, number] | null;
 }
 
 interface RowView {
@@ -278,6 +279,7 @@ export class Overlay {
     if (!previous || previous[0] !== box.width || previous[1] !== box.height || previous[2] !== columns || previous[3] !== shown) {
       // Values can change every frame without changing the static table grid.
       // Retaining its Graphics avoids rebuilding it and invalidating the stage.
+      view.geometry = null;
       view.frame.clear();
       this.drawWindowFrame(view, box);
       view.frame
@@ -434,7 +436,7 @@ export class Overlay {
     });
     root.addChild(frame, notch, text);
     this.dialogLayer.addChild(root);
-    const view: DialogView = { root, frame, notch, text, message: state.message, mode: state.mode };
+    const view: DialogView = { root, frame, notch, text, message: state.message, mode: state.mode, notchGeometry: null };
     this.dialogs.set(entity, view);
     this.drawDialog(view);
   }
@@ -490,6 +492,11 @@ export class Overlay {
     width: number,
     height: number,
   ): void {
+    const previous = view.notchGeometry;
+    if (previous && previous[0] === view.mode && previous[1] === vertical && previous[2] === horizontal
+      && previous[3] === width && previous[4] === height) return;
+    // Invalidate first so a failed draw is retried on the next flush.
+    view.notchGeometry = null;
     const notch = view.notch;
     notch.clear();
     const baseY = vertical === 'n' ? height + DIALOG_PADDING : -DIALOG_PADDING;
@@ -505,14 +512,15 @@ export class Overlay {
         .circle(anchorX + (horizontal === 'e' ? 8 : -8), baseY + (vertical === 'n' ? 12 : -12), 2.5)
         .fill({ color: DIALOG_BG })
         .stroke({ width: 2, color: DIALOG_BORDER });
-      return;
+    } else {
+      notch
+        .moveTo(anchorX, baseY)
+        .lineTo(anchorX, tipY)
+        .lineTo(innerX, baseY)
+        .fill({ color: DIALOG_BG })
+        .stroke({ width: 2, color: DIALOG_BORDER });
     }
-    notch
-      .moveTo(anchorX, baseY)
-      .lineTo(anchorX, tipY)
-      .lineTo(innerX, baseY)
-      .fill({ color: DIALOG_BG })
-      .stroke({ width: 2, color: DIALOG_BORDER });
+    view.notchGeometry = [view.mode, vertical, horizontal, width, height];
   }
 
   private static text(size: number, fill: string): Text {

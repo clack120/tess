@@ -42,4 +42,12 @@ test('table grid is retained for value edits and rebuilt for geometry changes', 
   stage.width = 640;
   overlay.drawTable();
   assert.equal(clears, 4, 'resizing the stage rebuilds the grid');
+  const originalLineTo = frame.lineTo;
+  frame.lineTo = () => { throw new Error('grid failed'); };
+  stage.width = 800;
+  assert.throws(() => overlay.drawTable(), /grid failed/);
+  frame.lineTo = originalLineTo;
+  stage.width = 640;
+  overlay.drawTable();
+  assert.equal(clears, 6, 'a failed grid draw is retried even after returning to the old geometry');
 });
