@@ -50,6 +50,28 @@ test('잘린 TAR과 작품 JSON이 없는 파일은 오류를 알린다', async 
   assert.throws(() => projectFromArchive([{ name: 'project.json', data: new TextEncoder().encode('{}') }]), /objects/);
 });
 
+test('TAR size fields accept octal and trimmed whitespace but reject invalid digits', async () => {
+  const original = makeTar([{ name: 'x', data: Buffer.from([10, 20, 30, 40, 50, 60, 70, 80]) }]);
+  const header = (text: string, extra?: number) => {
+    const tar = Uint8Array.from(original);
+    const bytes = new TextEncoder().encode(text);
+    tar.fill(0, 124, 136);
+    tar.set(bytes, 124);
+    if (extra !== undefined) tar[124 + bytes.length + 1] = extra;
+    return tar;
+  };
+  for (const size of ['10', '00000000010', ' \t10\r ', '\u00a010\u00a0']) {
+    const entries = await readArchive(header(size));
+    assert.deepEqual([...entries[0]!.data], [10, 20, 30, 40, 50, 60, 70, 80]);
+  }
+  assert.equal((await readArchive(header('  ')))[0]!.data.length, 0);
+  assert.equal((await readArchive(header('10', 56)))[0]!.data.length, 8, 'ignore bytes after NUL');
+  for (const size of ['1 0', '8', '+10', '-1', '１']) {
+    await assert.rejects(readArchive(header(size)), /크기 정보/);
+  }
+  await assert.rejects(readArchive(header('77777777777')), /끊겼습니다/);
+});
+
 test('archive paths reject parent segments after normalization and retain safe dot names', () => {
   const project = { name: 'temp/project.json', data: new TextEncoder().encode('{"objects":[]}') };
   const data = new Uint8Array([1]);

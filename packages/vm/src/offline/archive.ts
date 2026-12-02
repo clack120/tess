@@ -42,6 +42,31 @@ export function offlineImageModel(project: Record<string, unknown>, files: Map<s
 const decoder = new TextDecoder();
 const BLOCK = 512;
 
+// Most TAR size fields are ASCII octal. Avoid decoding and allocating a
+// string for every file, but retain the old decoder path for unusual input.
+function tarSize(header: Uint8Array): number {
+  let value = 0;
+  let digit = false;
+  let trailing = false;
+  for (let index = 124; index < 136; index += 1) {
+    const byte = header[index]!;
+    if (byte === 0) break;
+    if (byte >= 48 && byte <= 55 && !trailing) {
+      digit = true;
+      value = value * 8 + byte - 48;
+    } else if (byte === 32 || (byte >= 9 && byte <= 13)) {
+      if (digit) trailing = true;
+    } else {
+      const bytes = header.subarray(124, 136);
+      const zero = bytes.indexOf(0);
+      const text = decoder.decode(zero < 0 ? bytes : bytes.subarray(0, zero)).trim() || '0';
+      if (!/^[0-7]+$/.test(text)) throw new Error('TAR 파일의 크기 정보가 올바르지 않습니다.');
+      return Number.parseInt(text, 8);
+    }
+  }
+  return value;
+}
+
 export async function readArchive(bytes: Uint8Array): Promise<ArchiveFile[]> {
   let tar = bytes;
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
@@ -91,9 +116,7 @@ function parseTar(tar: Uint8Array): ArchiveFile[] {
   while (offset + BLOCK <= tar.length) {
     const header = tar.subarray(offset, offset + BLOCK);
     if (header.every(byte => byte === 0)) break;
-    const sizeText = field(header, 124, 12).trim() || '0';
-    if (!/^[0-7]+$/.test(sizeText)) throw new Error('TAR 파일의 크기 정보가 올바르지 않습니다.');
-    const size = Number.parseInt(sizeText, 8);
+    const size = tarSize(header);
     if (!Number.isSafeInteger(size) || offset + BLOCK + size > tar.length) throw new Error('TAR 파일이 중간에 끊겼습니다.');
     const data = tar.subarray(offset + BLOCK, offset + BLOCK + size);
     offset += BLOCK + Math.ceil(size / BLOCK) * BLOCK;

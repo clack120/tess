@@ -1427,7 +1427,10 @@ export class Vm implements Project {
     // Entry runs engine timeouts after scripts, including timers from cancelled scripts.
     let remaining = 0;
     for (const timeout of this.timeouts) {
-      if (timeout.at <= this.clock) timeout.callback();
+      if (timeout.at <= this.clock) {
+        try { timeout.callback(); }
+        catch (error) { console.error('Engine setTimeout callback error', error); }
+      }
       else this.timeouts[remaining++] = timeout;
     }
     this.timeouts.length = remaining;
