@@ -108,21 +108,21 @@ test('cancelling a question during a live edit removes its input and dialog with
   vm.tick(); assert.equal(entity.x, 5); assert.deepEqual(vm.errors, []);
 });
 
-test('cancelling an older question cannot dismiss a newer question with the same text', () => {
+test('cancelling the active question lets a queued question appear without accepting the old answer', () => {
   const { vm, project } = setup();
   const ask = (id: string) => [block(id, 'when_run_button_click'), block(id + '-ask', 'ask_and_wait', ['same'])];
   project.objects[0]!.script = JSON.stringify([ask('older'), ask('newer')]);
   vm.stop(); vm.load(project); vm.start(); vm.tick();
-  const dialog = vm.targets[0]!.entity.dialog;
   project.objects[0]!.script = JSON.stringify([ask('newer')]);
   vm.pendingAnswer = 'new answer';
   vm.patchCode(project);
-  assert.equal(vm.question, 'same'); assert.equal(vm.pendingAnswer, 'new answer');
-  assert.equal(vm.targets[0]!.entity.dialog, dialog);
-  vm.tick(); assert.equal(vm.answer, 'new answer'); assert.equal(vm.question, null);
+  assert.equal(vm.question, null); assert.equal(vm.pendingAnswer, null);
+  vm.tick(); assert.equal(vm.question, 'same'); assert.equal(vm.answer, '');
+  vm.pendingAnswer = 'fresh answer';
+  vm.tick(); assert.equal(vm.answer, 'fresh answer'); assert.equal(vm.question, null);
 });
 
-test('an older waiting question cannot consume the answer submitted to its replacement', () => {
+test('concurrent questions from the same entity wait for separate answers', () => {
   const { vm, project } = setup();
   const ask = (id: string, value: number) => [block(id, 'when_run_button_click'),
     block(id + '-ask', 'ask_and_wait', ['same']), block(id + '-set', 'set_variable', ['out', value])];
@@ -130,7 +130,11 @@ test('an older waiting question cannot consume the answer submitted to its repla
   vm.stop(); vm.load(project); vm.start(); vm.tick();
   vm.pendingAnswer = 'current answer';
   vm.tick();
-  assert.equal(vm.answer, 'current answer'); assert.equal(vm.question, null);
+  assert.equal(vm.answer, 'current answer'); assert.equal(vm.question, 'same');
+  assert.equal(vm.variables[0]!.value, 1);
+  vm.pendingAnswer = 'second answer';
+  vm.tick();
+  assert.equal(vm.answer, 'second answer'); assert.equal(vm.question, null);
   assert.equal(vm.variables[0]!.value, 2);
   assert.equal(vm.targets[0]!.threads.every(thread => thread.done), true);
 });

@@ -1,4 +1,5 @@
-// Read the installed Entry palette so new blocks cannot escape the coverage check.
+// Check that palette block names appear somewhere in the source. A mention can
+// be a schema entry or warning, so this is not an execution support test.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -77,12 +78,12 @@ const REQUIRED = [
 const palette = new Map(loadPalette().map(({ category, blocks }) => [category, blocks ?? []]));
 
 for (const category of REQUIRED) {
-  test(`엔트리 '${category}' 카테고리의 블록을 전부 지원한다`, () => {
+  test(`엔트리 '${category}' 팔레트의 블록 이름을 소스에서 찾는다`, () => {
     const blocks = palette.get(category);
     assert.ok(blocks?.length, `엔트리 팔레트에 '${category}' 카테고리가 없습니다.`);
     // Copy cross-realm arrays before deep comparison because their prototypes differ.
     const missing = [...blocks]
       .filter((type) => !NOT_A_BLOCK.test(type) && !editorOnly(type) && !mentions(type));
-    assert.equal(missing.join(', '), '', `옮기지 못하는 블록: ${missing.join(', ')}`);
+    assert.equal(missing.join(', '), '', `소스에서 찾지 못한 블록 이름: ${missing.join(', ')}`);
   });
 }

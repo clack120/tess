@@ -298,10 +298,19 @@ function check(loaded: Loaded, options: Options): number {
   } else {
     console.log(`${loaded.name}: 커널로 내릴 함수가 없습니다.`);
   }
-  if (!vm.unknownBlocks.size) {
-    console.log(`${loaded.name}: 모든 블록을 실행할 수 있습니다.`);
+  const learning = loaded.project.learning as Record<string, unknown> | undefined;
+  const partialLearning = learning?.type === 'image' || learning?.type === 'cluster' || learning?.type === 'decisionTree' || learning?.type === 'svm' || learning?.type === 'logisticRegression';
+  const unsupportedLearning = typeof learning?.type === 'string' && !['text', 'number', 'regression', 'image', 'cluster', 'decisionTree', 'svm', 'logisticRegression'].includes(learning.type);
+  if (partialLearning) {
+    console.log(`${loaded.name}: AI 학습 모델 '${learning!.type}'은 일부 기능만 지원합니다. 미지원 블록과 실제 실행을 확인하세요.`);
+  } else if (unsupportedLearning) {
+    console.log(`${loaded.name}: AI 학습 모델 '${learning.type}'은 아직 실행할 수 없습니다.`);
+  }
+  if (!vm.unknownBlocks.size && !unsupportedLearning && !partialLearning) {
+    console.log(`${loaded.name}: 실행 코드에서 인식하지 못한 블록이 없습니다. 실제 동작은 별도로 확인하세요.`);
     return 0;
   }
+  if (!vm.unknownBlocks.size) return 0;
   const rows = [...vm.unknownBlocks.entries()].sort((a, b) => b[1] - a[1]);
   console.log(`${loaded.name}: 아직 실행하지 못하는 블록 ${rows.length}종`);
   for (const [type, count] of rows) {

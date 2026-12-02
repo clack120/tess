@@ -275,6 +275,12 @@ export class EntropyParser extends CstParser {
         },
         {
           ALT: () => {
+            $.CONSUME(kw.learning_json, { LABEL: 'field' });
+            $.CONSUME3(StringLiteral, { LABEL: 'text' });
+          },
+        },
+        {
+          ALT: () => {
             $.CONSUME(kw.fps, { LABEL: 'field' });
             $.CONSUME(NumberLiteral, { LABEL: 'number' });
           },

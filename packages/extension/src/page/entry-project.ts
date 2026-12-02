@@ -15,6 +15,7 @@ const SELECT_PROJECT = `query SELECT_PROJECT($id: ID!, $groupId: ID) {
     functions
     tables
     scenes
+    learning
   }
 }`;
 

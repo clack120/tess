@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
 import { stripTypes } from '@entropy/core/strip-types';
 import { coreExport } from '@entropy/core/node-exports';
 import { fileURLToPath } from 'node:url';
@@ -163,7 +164,10 @@ function checkLinks(): void {
       continue;
     }
     const source = fs.readFileSync(file, 'utf-8');
-    if (/\bfrom\s*['"]@entropy\//.test(source)) {
+    // Generated modules run in the page without an import map.
+    const shippedLibrary = ['tensorflow', 'khaiii', 'libsvm'].some(name => file.startsWith(path.join(VM_OUT, name) + path.sep));
+    if (!shippedLibrary && (file.startsWith(VM_OUT + path.sep) || file.startsWith(CORE_OUT + path.sep) || file.startsWith(path.join(DIST, 'page') + path.sep))
+        && /\bfrom\s*['"](?![./]|https?:)[^'"]+['"]/.test(source)) {
       throw new Error(`${path.relative(DIST, file)} 에 브라우저가 읽을 수 없는 패키지 import 가 남았습니다`);
     }
     for (const [, , specifier] of source.matchAll(/(['"])(\.\.?\/[^'"]*\.m?js)\1/g)) {
@@ -285,13 +289,31 @@ function buildUserscript(): number {
     `--banner=${metadata}`,
     `--outfile=${USERSCRIPT}`,
   ]);
-  const code = fs.readFileSync(USERSCRIPT, 'utf-8');
+  let code = fs.readFileSync(USERSCRIPT, 'utf-8');
   if (!code.startsWith('// ==UserScript==') || !code.includes('// ==/UserScript==')) {
     throw new Error('userscript 메타데이터가 파일 맨 앞에 없습니다.');
   }
-  for (const leftover of ['import(', 'ENTROPY_PLAYER_CSS', 'chrome.', 'browser.']) {
+  const packageRoot = packageDir(path.join(ROOT, '../vm/package.json'), 'khaiii');
+  const dist = path.join(packageRoot, 'dist');
+  const embedded: Record<string, string> = {};
+  const pack = (file: string) => gzipSync(fs.readFileSync(file), { level: 9 }).toString('base64');
+  for (const name of ['khaiii.js', 'libkhaiii.wasm']) embedded[`khaiii/${name}`] = pack(path.join(dist, name));
+  for (const name of fs.readdirSync(path.join(dist, 'resources'))) embedded[`khaiii/resources/${name}`] = pack(path.join(dist, 'resources', name));
+  embedded['khaiii/LICENSE'] = pack(path.join(packageRoot, 'LICENSE'));
+  embedded['tensorflow'] = pack(path.join(packageDir(path.join(ROOT, '../vm/package.json'), '@tensorflow/tfjs'), 'dist/tf.min.js'));
+  embedded['svm'] = pack(path.join(packageDir(path.join(ROOT, '../vm/package.json'), 'libsvm-js'), 'dist/browser/asm/libsvm.js'));
+  const end = code.indexOf('// ==/UserScript==') + '// ==/UserScript=='.length;
+  code = `${code.slice(0, end)}\nwindow.__entropyCompressedAssets=${JSON.stringify(embedded)};${code.slice(end)}`;
+  const svmLicense = fs.readFileSync(path.join(packageDir(path.join(ROOT, '../vm/package.json'), 'libsvm-js'), 'LICENSE'), 'utf8');
+  code += `\n/* libsvm-js license:\n${svmLicense.replaceAll('*/', '* /')}\n*/\n`;
+  const fflateLicense = fs.readFileSync(path.join(packageDir(path.join(ROOT, 'package.json'), 'fflate'), 'LICENSE'), 'utf8');
+  code += `\n/* fflate license:\n${fflateLicense.replaceAll('*/', '* /')}\n*/\n`;
+  fs.writeFileSync(USERSCRIPT, code);
+  for (const leftover of ['import(', 'ENTROPY_PLAYER_CSS']) {
     if (code.includes(leftover)) throw new Error(`userscript에 외부 의존성이 남았습니다: ${leftover}`);
   }
+  // TensorFlow exposes tf.browser; only reject references to extension globals.
+  if (/(?<![\w$.])(?:chrome|browser)\./.test(code)) throw new Error('userscript에 브라우저 확장 API가 남았습니다.');
   try {
     new Function(code);
   } catch (error) {
@@ -315,6 +337,14 @@ copyVendor(
   'dist/modern/dexie.min.mjs',
   DEXIE_OUT,
 );
+const khaiiiPackage = packageDir(path.join(ROOT, '../vm/package.json'), 'khaiii');
+copy(path.join(khaiiiPackage, 'dist'), path.join(VM_OUT, 'khaiii'));
+copy(path.join(khaiiiPackage, 'LICENSE'), path.join(DIST, 'licenses', 'khaiii-Apache-2.0.txt'));
+copy(path.join(packageDir(path.join(ROOT, '../vm/package.json'), '@tensorflow/tfjs'), 'dist/tf.min.js'), path.join(VM_OUT, 'tensorflow/tf.min.js'));
+copy(path.join(khaiiiPackage, 'LICENSE'), path.join(DIST, 'licenses', 'tensorflow-Apache-2.0.txt'));
+const svmPackage = packageDir(path.join(ROOT, '../vm/package.json'), 'libsvm-js');
+copy(path.join(svmPackage, 'dist/browser/asm/libsvm.js'), path.join(VM_OUT, 'libsvm/libsvm.js'));
+copy(path.join(svmPackage, 'LICENSE'), path.join(DIST, 'licenses', 'libsvm-js.txt'));
 copy(path.join(SRC, 'player.css'), path.join(DIST, 'player.css'));
 copy(path.join(SRC, 'popup', 'popup.html'), path.join(DIST, 'popup', 'popup.html'));
 copy(path.join(SRC, 'popup', 'popup.css'), path.join(DIST, 'popup', 'popup.css'));

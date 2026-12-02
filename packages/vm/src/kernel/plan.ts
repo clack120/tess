@@ -209,6 +209,20 @@ export function planKernel(
   functions.forEach((fn, index) => {
     funcIndex.set(fn.id, index);
   });
+  const localOwners = new Map<string, number>();
+  functions.forEach((fn, index) => fn.localVariables?.forEach(local => localOwners.set(local.id, index)));
+  const externallyWrittenLocals = new Set<number>();
+  const pending: unknown[] = objects.map(object => parseScript(object.script));
+  while (pending.length) {
+    const item = pending.pop();
+    if (Array.isArray(item)) { for (const child of item) pending.push(child); continue; }
+    if (!isBlock(item)) continue;
+    if (item.type === 'set_func_variable') {
+      const owner = localOwners.get(text(item.params?.[0]));
+      if (owner !== undefined) externallyWrittenLocals.add(owner);
+    }
+    pending.push(item.params, item.statements);
+  }
   // Calls look up their target's definition, so parse each function body once per plan.
   const parsedContents = new Map<number, RawBlock[][]>();
   const contentOf = (index: number): RawBlock[][] => {
@@ -706,6 +720,10 @@ export function planKernel(
     const stackBlocks = findFunctionDefine(content);
     const define = stackBlocks?.[0];
     const scan: Scan = { ok: false, reason: '', calls: new Set(), valued: false };
+    if (externallyWrittenLocals.has(index)) {
+      scan.reason = 'function local can be written outside the function';
+      return { scan, body: null };
+    }
     if (saveFunctionKind(functionLabel(fn.content))) {
       scan.reason = 'runtime save';
       return { scan, body: null };

@@ -20,7 +20,7 @@ export const KEYWORDS = [
   'chart', 'column', 'columns', 'continue', 'costume', 'default', 'del', 'description', 'do', 'draw', 'effects', 'else',
   'end', 'false', 'fill', 'flip', 'for', 'force', 'forever', 'forward', 'fps',
   'free', 'from', 'front', 'first', 'function', 'go', 'hide', 'id', 'if', 'in',
-  'insert', 'jump', 'key', 'kill', 'last', 'list', 'lock', 'look', 'me', 'move',
+  'insert', 'jump', 'key', 'kill', 'last', 'learning_json', 'list', 'lock', 'look', 'me', 'move',
   'name', 'next', 'none', 'not', 'object', 'or', 'order', 'other', 'pitch',
   'play', 'prepend', 'prev', 'project', 'read', 'realtime', 'remove', 'repeat',
   'reset', 'restart', 'return', 'rotation', 'row', 'save', 'say', 'scene', 'send',

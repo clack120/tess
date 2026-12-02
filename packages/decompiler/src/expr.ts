@@ -127,6 +127,19 @@ function funcLocal(ctx: DecompileContext, id: string): string | null {
   return name;
 }
 
+// Event scripts use the owning function's saved local values.
+export function externalFuncLocal(ctx: DecompileContext, id: string): { name: string; index: number } | null {
+  if (ctx.inFunction) return null;
+  for (const [owner, locals] of ctx.funcLocalsById) {
+    const localName = locals.get(id);
+    const fn = ctx.functionsById.get(owner);
+    if (localName === undefined || !fn) continue;
+    const index = fn.locals.findIndex(local => local.name === localName);
+    if (index >= 0) return { name: fn.name, index };
+  }
+  return null;
+}
+
 function placeholder(ctx: DecompileContext, block: RawBlock | undefined): string {
   const probe = soundProbe(ctx, block);
   if (probe !== null) return probe;
@@ -206,7 +219,60 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
   const at = (i: number) => p[i];
   const condition = (value: any) => value === null || value === undefined ? 'false' : read(value);
 
+  const classifier = /^(get_predict|is_result)_([1-6])$/.exec(String(block.type));
+  if (classifier) {
+    const count = Number(classifier[2]);
+    const inputs = Array.from({ length: count }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    if (classifier[1] === 'is_result') {
+      const field = at(count * 2);
+      if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return placeholder(ctx, block);
+      inputs.push(entropyLiteral(field));
+    }
+    return `${classifier[1] === 'is_result' ? 'ai_predict_is' : 'ai_predict_class'}(${inputs.join(', ')})`;
+  }
+
+  const logistic = /^get_logistic_regression_probability_([1-6])$/.exec(String(block.type));
+  if (logistic) {
+    const count = Number(logistic[1]);
+    const inputs = Array.from({ length: count }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    const field = at(count * 2);
+    if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return placeholder(ctx, block);
+    inputs.push(entropyLiteral(field));
+    return `ai_logistic_probability(${inputs.join(', ')})`;
+  }
+
+  const cluster = /^get_cluster_centriod_index_([1-6])$/.exec(String(block.type));
+  if (cluster) {
+    const inputs = Array.from({ length: Number(cluster[1]) }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    return `ai_cluster(${inputs.join(', ')})`;
+  }
+
+  const regression = /^get_regression_predict_([1-6])$/.exec(String(block.type));
+  if (regression) {
+    const inputs = Array.from({ length: Number(regression[1]) }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    return `ai_regression(${inputs.join(', ')})`;
+  }
+
+  const numberAi = /^(get_number_learning_predict|get_number_learning_predict_param|is_number_learning_group)_([1-6])$/.exec(String(block.type));
+  if (numberAi) {
+    const count = Number(numberAi[2]);
+    const mode = numberAi[1] === 'get_number_learning_predict' ? 'ai_number_class' : numberAi[1] === 'is_number_learning_group' ? 'ai_number_group' : 'ai_number_value';
+    const args = Array.from({ length: count }, (_, index) => at(index * 2 + 1) == null ? '0' : read(at(index * 2 + 1)));
+    const extras = mode === 'ai_number_class' ? 0 : mode === 'ai_number_group' ? 1 : 2;
+    for (let i = 0; i < extras; i++) {
+      const field = at(count * 2 + i);
+      args.push(field == null ? '""' : typeof field === 'object' ? read(field) : entropyLiteral(field));
+    }
+    return `${mode}(${args.join(', ')})`;
+  }
+
   switch (block.type) {
+    case 'get_result_info': {
+      const field = at(0);
+      if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return placeholder(ctx, block);
+      return `ai_train_info(${entropyLiteral(field)})`;
+    }
+    case 'get_regression_accuracy': return 'ai_regression_accuracy()';
     case 'message_cast':
     case 'message_cast_wait': {
       const type = entropyString(block.type);
@@ -230,7 +296,11 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'angle': return entropyNumber(Number(at(0)) || 0);
 
     case 'get_variable': return ctx.varName(at(0));
-    case 'get_func_variable': return funcLocal(ctx, at(0)) ?? '0';
+    case 'get_func_variable': {
+      const external = externalFuncLocal(ctx, String(at(0) ?? ''));
+      return external ? `entry_value("get_func_variable", ${entropyString(external.name)}, ${external.index})`
+        : funcLocal(ctx, at(0)) ?? '0';
+    }
 
     case 'coordinate_object': {
       const target = at(1);
@@ -250,7 +320,15 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'boolean_equal': case 'boolean_bigger': case 'boolean_smaller':
       return `entry_value(${entropyString(block.type)}, ${read(at(0))}, ${read(at(2))})`;
     // Entry resolves FIRST, LAST, and RANDOM in list index slots.
-    case 'options_for_list': return entropyString(String(at(0) ?? 'FIRST'));
+    case 'options_for_list': {
+      const option = at(0);
+      if (option == null) return '"FIRST"';
+      if (typeof option === 'string') return entropyString(option);
+      if (typeof option === 'number' || typeof option === 'boolean') {
+        return `entry_value("options_for_list", ${entropyLiteral(option)})`;
+      }
+      return placeholder(ctx, block);
+    }
 
     case 'coordinate_mouse': {
       const coordinate = lookup(REVERSE_OBJECT_COORD, at(1));
@@ -319,6 +397,22 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'get_project_timer_value': case 'get_canvas_input_value':
       return REVERSE_STATE[block.type];
     case 'get_sound_volume': return 'sound_volume';
+    case 'model_is_trained': return 'ai_is_trained()';
+    case 'get_cluster_centriod_count': return 'ai_cluster_count()';
+    case 'get_cluster_centriod_value': return `ai_cluster_centroid(${read(at(0))}, ${entropyLiteral(at(1) ?? 0)})`;
+    case 'set_func_variable': {
+      const external = externalFuncLocal(ctx, String(at(0) ?? ''));
+      if (external) return `entry_value("set_func_variable", ${entropyString(external.name)}, ${external.index}, ${read(at(1))})`;
+      const name = ctx.funcLocalName(String(at(0) ?? ''));
+      return name === null ? `entry_value("set_func_variable", ${entropyString(String(at(0) ?? ''))}, ${read(at(1))})`
+        : `set_local_value(${name}, ${read(at(1))})`;
+    }
+    case 'speech_to_text_get_value': return 'voice_text';
+    case 'check_microphone': return 'microphone_available()';
+    case 'get_microphone_volume': return 'microphone_volume()';
+    case 'test_result': return 'ai_class()';
+    case 'is_group': return `ai_is_group(${at(0) == null ? '0' : typeof at(0) === 'object' ? read(at(0)) : entropyLiteral(at(0))})`;
+    case 'accuracy_of_result': return `ai_probability(${at(0) == null ? '0' : typeof at(0) === 'object' ? read(at(0)) : entropyLiteral(at(0))})`;
     case 'get_sound_speed': return 'sound_speed';
     case 'get_block_count': {
       const target = at(0);
@@ -335,8 +429,15 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'distance_something': return `distance(${entropyString(targetName(ctx, at(1)))})`;
     case 'is_current_device_type': return `(device == ${entropyString(at(0))})`;
     case 'is_type': {
-      const name = lookup({ number: 'is_number', en: 'is_english', ko: 'is_korean' }, at(2));
-      return name ? `${name}(${read(at(0))})` : placeholder(ctx, block);
+      const field = at(2);
+      const name = lookup({ number: 'is_number', en: 'is_english', ko: 'is_korean' }, field);
+      if (name) return `${name}(${read(at(0))})`;
+      if (field == null) return `entry_value("is_type", ${read(at(0))})`;
+      // A literal-looking child must remain a block in this dropdown slot.
+      const choice = typeof field === 'object'
+        ? ['text', 'number', 'angle', 'True', 'False'].includes(field.type) ? `join(${read(field)}, "")` : read(field)
+        : entropyLiteral(field);
+      return `entry_value("is_type", ${read(at(0))}, ${choice})`;
     }
 
     case 'value_of_index_from_list': {
@@ -359,20 +460,48 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'index_of_string': return `index_of(${read(at(1))}, ${read(at(3))})`;
     case 'replace_string': return `replace(${read(at(1))}, ${read(at(3))}, ${read(at(5))})`;
     case 'reverse_of_string': return `reverse(${read(at(1))})`;
-    case 'change_string_case': return `${at(3) === 'toUpperCase' ? 'uppercase' : 'lowercase'}(${read(at(1))})`;
+    case 'change_string_case': {
+      const mode = at(3);
+      if (mode === 'toUpperCase' || mode === 'toLowerCase') return `${mode === 'toUpperCase' ? 'uppercase' : 'lowercase'}(${read(at(1))})`;
+      if (mode == null) return `entry_value("change_string_case", ${read(at(1))})`;
+      if (typeof mode === 'string' || typeof mode === 'number' || typeof mode === 'boolean') {
+        return `entry_value("change_string_case", ${read(at(1))}, ${entropyLiteral(mode)})`;
+      }
+      return placeholder(ctx, block);
+    }
     case 'get_date': {
-      const unit = lookup(REVERSE_DATE_UNITS, at(1));
-      return unit ? `now(${entropyString(unit)})` : placeholder(ctx, block);
+      const field = at(1);
+      const unit = lookup(REVERSE_DATE_UNITS, field);
+      if (unit) return `now(${entropyString(unit)})`;
+      if (field == null) return 'entry_value("get_date")';
+      const choice = typeof field === 'object'
+        ? ['text', 'number', 'angle', 'True', 'False'].includes(field.type) ? `join(${read(field)}, "")` : read(field)
+        : entropyLiteral(field);
+      return `entry_value("get_date", ${choice})`;
     }
     case 'change_rgb_to_hex': return `to_hex(${read(at(0))}, ${read(at(1))}, ${read(at(2))})`;
     case 'change_hex_to_rgb': {
-      const channel = lookup(REVERSE_HEX_CHANNEL, at(1));
-      return channel ? `from_hex(${read(at(0))}, ${channel})` : placeholder(ctx, block);
+      const field = at(1);
+      const channel = lookup(REVERSE_HEX_CHANNEL, field);
+      if (channel) return `from_hex(${read(at(0))}, ${channel})`;
+      if (field == null) return `entry_value("change_hex_to_rgb", ${read(at(0))})`;
+      const value = typeof field === 'object'
+        ? ['text', 'number', 'angle', 'True', 'False'].includes(field.type) ? `join(${read(field)}, "")` : read(field)
+        : entropyLiteral(field);
+      return `entry_value("change_hex_to_rgb", ${read(at(0))}, ${value})`;
     }
     case 'text_read': return `text_content(${entropyString(targetName(ctx, at(0)))})`;
 
-    case 'get_table_count':
-      return `${String(at(1)) === 'COL' ? 'column_count' : 'row_count'}(${ctx.tableName(at(0))})`;
+    case 'get_table_count': {
+      const table = ctx.tableName(at(0));
+      const property = at(1);
+      if (property === 'ROW' || property === 'COL') {
+        return `${property === 'COL' ? 'column_count' : 'row_count'}(${table})`;
+      }
+      if (property == null) return `entry_value("get_table_count", ${table})`;
+      const value = typeof property === 'object' ? read(property) : entropyLiteral(property);
+      return `entry_value("get_table_count", ${table}, ${value})`;
+    }
     case 'get_value_from_table':
       return `${ctx.tableName(at(0))}[${read(at(1))}, ${read(at(2))}]`;
     case 'get_value_from_cell':
@@ -385,9 +514,15 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'get_value_from_last_row':
       return `last_row(${ctx.tableName(at(0))}, ${read(at(1))})`;
     case 'calc_values_from_table': {
-      const calc = lookup(TABLE_CALCULATION_NAMES, String(at(2)));
-      if (!calc) return placeholder(ctx, block);
-      return `${calc}(${ctx.tableName(at(0))}, ${read(at(1))})`;
+      const option = at(2);
+      const calc = typeof option === 'string' ? lookup(TABLE_CALCULATION_NAMES, option) : undefined;
+      const table = ctx.tableName(at(0));
+      const column = read(at(1));
+      if (calc) return `${calc}(${table}, ${column})`;
+      if (option == null) return `entry_value("calc_values_from_table", ${table}, ${column})`;
+      // Keep a block in the field slot even if its expression decompiles as a literal.
+      const value = typeof option === 'object' ? `join(${read(option)}, "")` : entropyLiteral(option);
+      return `entry_value("calc_values_from_table", ${table}, ${column}, ${value})`;
     }
     case 'get_coefficient':
       return `correlation(${ctx.tableName(at(0))}, ${read(at(1))}, ${read(at(2))})`;
@@ -397,8 +532,11 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
 
     // General value slots return the saved ID, not the resource's display name.
     case 'get_pictures': case 'get_sounds': return entropyString(at(0) ?? '');
-    case 'get_sound_duration':
-      return `sound_duration(${resourceRef(ctx, at(1), ctx.soundsById, ctx.soundName)})`;
+    case 'get_sound_duration': {
+      const sound = at(1);
+      if (sound && typeof sound === 'object') return `entry_value("get_sound_duration", join(${read(sound)}, ""))`;
+      return `sound_duration(${resourceRef(ctx, sound, ctx.soundsById, ctx.soundName)})`;
+    }
     // Both primitive color pickers hold a plain hex string.
     case 'color': case 'text_color': return colorLiteral(String(at(0) ?? ''));
 

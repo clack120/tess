@@ -78,6 +78,7 @@ export interface BrushState {
   started: number;
   path: number[];
   strokes: Stroke[];
+  // Paint has an active fill command; erase clears it until the next beginFill.
   fill: boolean;
 }
 
@@ -546,7 +547,7 @@ export class Target {
         thickness: source.brush.thickness,
         opacity: source.brush.opacity,
         stop: source.brush.stop,
-        path: [clone.x, clone.y],
+        path: [],
       };
     }
     this.clones.push(clone);
@@ -701,6 +702,8 @@ export interface CompiledScript {
   event: string;
   /** Message id, key code, or whatever the hat block filters on. */
   filter: string | null;
+  /** Raw string parameters used by Entry's event dispatcher. */
+  filterValues?: string[];
   /** Generator body produced by the compiler. */
   body: ScriptBody;
   /** Block id of the hat, for error reporting. */
@@ -715,6 +718,7 @@ export type CallFrame = Generator<Yielded, unknown, unknown> & {
   procedure?: boolean;
   reenter?: () => CallFrame;
   asynchronous?: boolean;
+  finishingOnStop?: boolean;
   liveBlock?: { id: string; sequence: string; type?: string };
   liveTrace?: import('./diagnostics.ts').GeneratedTrace;
 };
@@ -747,6 +751,8 @@ export class Thread {
   suspensions = 0;
   asyncCalls = 0;
   waitingAnimation = false;
+  get hasValueContinuation(): boolean { return this.waitingAnimation && this.frames.some(frame => frame.finishes); }
+  get awaitingAsync(): boolean { return this.waitingAsync; }
 
   constructor(target: Target, entity: Entity, script: CompiledScript) {
     this.target = target;
@@ -785,7 +791,7 @@ export class Thread {
     if (!this.frames.length) this.done = true;
   }
 
-  step(): void {
+  step(stopping = false): void {
     if (this.done || this.running) {
       return;
     }
@@ -797,7 +803,7 @@ export class Thread {
         for (let index = refresh.length - 1; index >= 0; index--) this.frames.push(refresh[index]!.reenter!());
       }
       this.waitingAnimation = false;
-      this.resume();
+      this.resume(false, stopping);
     } finally {
       this.running = false;
     }
@@ -809,20 +815,30 @@ export class Thread {
   }
 
   // A queued native animation callback runs once before a paused frame wait returns.
-  finishValueCalls(): boolean {
-    if (this.done || this.running || this.waitingAsync || this.waitingInputs || !this.frames.some((frame) => frame.finishes)) return false;
-    this.step();
+  finishValueCalls(stopping = false): boolean {
+    if (this.done || this.running || (!stopping && (this.waitingAsync || this.waitingInputs)) || !this.frames.some((frame) => frame.finishes)) return false;
+    if (stopping && this.waitingAsync) {
+      if (this.frames.findLast(frame => frame.finishes)?.finishingOnStop) {
+        this.step(true);
+        return true;
+      }
+      this.waitingAsync = false;
+      this.running = true;
+      try { this.resume(true, true); } finally { this.running = false; }
+      return true;
+    }
+    this.step(stopping);
     if (this.done || this.waitingAsync || this.waitingInputs || !this.frames.some((frame) => frame.finishes)) return true;
     this.running = true;
     try {
-      this.resume(true);
+      this.resume(true, stopping);
     } finally {
       this.running = false;
     }
     return true;
   }
 
-  private resume(finishingValues = false): void {
+  private resume(finishingValues = false, stopping = false): void {
     const frames = this.frames;
     let input: unknown;
     let thrown = finishingValues;
@@ -832,6 +848,7 @@ export class Thread {
     if (told) {
       while (frames.length > floor + 1) frames.pop()!.return(undefined);
       told.add(frames[floor]!);
+      if (stopping) frames[floor]!.finishingOnStop = true;
     }
     for (;;) {
       const frame = frames[frames.length - 1]!;
@@ -858,6 +875,12 @@ export class Thread {
           this.done = true;
           return;
         }
+        // Entry completes the value promise while stopping, but does not resume
+        // the enclosing block after receiving that value.
+        if (stopping && frame.finishes && !frames.some(active => active.finishes)) {
+          this.waitingAnimation = false;
+          return;
+        }
         input = result.value;
         continue;
       }
@@ -882,6 +905,7 @@ export class Thread {
           if (at !== -1) {
             while (frames.length > at + 1) frames.pop()!.return(undefined);
             told.add(frames[at]!);
+            if (stopping) frames[at]!.finishingOnStop = true;
             thrown = true;
             error = FINISH;
             continue;

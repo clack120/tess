@@ -1,7 +1,7 @@
 import { loadTextures } from 'pixi.js';
 import { boot, type BootOptions, type EntropyHandle } from '../web/boot.ts';
 import { mountInspector } from '../web/inspector.ts';
-import { readArchive, projectFromArchive } from './archive.ts';
+import { readArchive, projectFromArchive, offlineModel, offlineImageModel } from './archive.ts';
 
 declare const OFFLINE_BUILTINS: Record<string, string>;
 
@@ -20,6 +20,20 @@ let inspector: ReturnType<typeof mountInspector> | undefined;
 let controller: AbortController | undefined;
 let generation = 0;
 let media = new Map<string, { data: Uint8Array; type: string }>();
+let model = new Map<string, Uint8Array>();
+
+const decode = (encoded: string) => Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+// Khaiii resolves its WASM from the script URL, so use a blob for the embedded script
+// and serve its resource requests from the offline bundle's in-memory files.
+(window as unknown as { __entropyKhaiiiScript: string }).__entropyKhaiiiScript = URL.createObjectURL(
+  new Blob([decode(OFFLINE_BUILTINS['khaiii/khaiii.js']!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }),
+);
+(window as unknown as { __entropyTensorFlowScript: string }).__entropyTensorFlowScript = URL.createObjectURL(
+  new Blob([decode(OFFLINE_BUILTINS['tensorflow/tf.min.js']!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }),
+);
+(window as unknown as { __entropySvmScript: string }).__entropySvmScript = URL.createObjectURL(
+  new Blob([decode(OFFLINE_BUILTINS['libsvm/libsvm.js']!) as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }),
+);
 
 // The synthetic URLs keep file extensions for Pixi and remain unique across works.
 const originalFetch = window.fetch.bind(window);
@@ -27,6 +41,14 @@ window.fetch = (input, init) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   const found = media.get(new URL(url, document.baseURI).href);
   if (found) return Promise.resolve(new Response(found.data as Uint8Array<ArrayBuffer>, { headers: { 'content-type': found.type } }));
+  const pathname = new URL(url, document.baseURI).pathname;
+  const resource = /(?:^|\/)vm\/khaiii\/(resources\/[^/]+)$/.exec(pathname)?.[1];
+  const key = resource ? `khaiii/${resource}` : pathname.endsWith('/libkhaiii.wasm') ? 'khaiii/libkhaiii.wasm' : '';
+  if (key && OFFLINE_BUILTINS[key]) return Promise.resolve(new Response(decode(OFFLINE_BUILTINS[key]) as Uint8Array<ArrayBuffer>, {
+    headers: { 'content-type': key.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' },
+  }));
+  const cachedModel = model.get(new URL(url, document.baseURI).href);
+  if (cachedModel) return Promise.resolve(new Response(cachedModel as Uint8Array<ArrayBuffer>, { headers: { 'content-type': 'application/json' } }));
   if (/^(?:blob:|data:)/i.test(url)) return originalFetch(input, init);
   return Promise.resolve(new Response('Offline', { status: 404 }));
 };
@@ -84,6 +106,7 @@ async function open(file: File): Promise<void> {
   handle?.dispose();
   handle = undefined;
   media = new Map();
+  model = new Map();
   controller = new AbortController();
   const signal = controller.signal;
   menu.hidden = true;
@@ -93,6 +116,11 @@ async function open(file: File): Promise<void> {
     const entries = await readArchive(new Uint8Array(await file.arrayBuffer()));
     signal.throwIfAborted();
     const { project, files } = projectFromArchive(entries);
+    const learning = project.learning as { type?: unknown; isActive?: unknown } | undefined;
+    const savedModel = offlineModel(project, files);
+    if (savedModel) model.set(savedModel.url, savedModel.data);
+    const savedImage = offlineImageModel(project, files);
+    if (savedImage) for (const [url, data] of savedImage) model.set(url, data);
     const missing = prepare(project, files, id);
     // Pixi draws text on canvas, so load the families used by the work before its first frame.
     const content = JSON.stringify(project).toLowerCase();
@@ -109,8 +137,11 @@ async function open(file: File): Promise<void> {
     handle = loaded;
     inspector = mountInspector(stage, loaded);
     dropLabel.hidden = true;
-    status.textContent = missing.length ? `파일에 없는 모양·소리 ${missing.length}개: ${missing.slice(0, 4).join(', ')}${missing.length > 4 ? ' …' : ''}` : '';
-    status.hidden = !missing.length;
+    const warnings: string[] = [];
+    if (missing.length) warnings.push(`파일에 없는 모양·소리 ${missing.length}개: ${missing.slice(0, 4).join(', ')}${missing.length > 4 ? ' …' : ''}`);
+    if ((learning?.type === 'text' || learning?.type === 'number' || learning?.type === 'image' || learning?.type === 'regression' || learning?.type === 'logisticRegression' || learning?.type === 'decisionTree' || learning?.type === 'svm') && learning.isActive !== false && model.size === 0) warnings.push('작품 파일에 AI 학습 모델이 없어 오프라인에서 예측을 실행할 수 없습니다.');
+    status.textContent = warnings.join(' ');
+    status.hidden = warnings.length === 0;
     loaded.start();
   } catch (error) {
     if (signal.aborted) return;

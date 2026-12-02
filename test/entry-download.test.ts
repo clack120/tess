@@ -82,6 +82,40 @@ test('local download fetches media, uses the native archive layout and preserves
   assert.equal(project.objects[0].sprite.pictures[0].fileurl, entries[1]!.name);
 });
 
+test('local download includes the model and reports model download failures without leaving an archive', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'entry-download-test-'));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const output = path.join(folder, 'work.ent');
+  const request = JSON.stringify({ name: 'AI', content: { objects: [], scenes: [], learning: {
+    type: 'text', isActive: true, url: 'learning/models/user/model/1',
+  } } });
+  await assert.rejects(assembleEntryArchive(request, output, { fetch: async () => new Response('', { status: 404 }) }), /AI 텍스트 학습 모델[\s\S]*HTTP 404/);
+  assert.deepEqual(await readdir(folder), []);
+  let requested = '';
+  await assembleEntryArchive(request, output, { fetch: async url => { requested = String(url); return Response.json({ categories: {} }); } });
+  assert.equal(requested, 'https://playentry.org/uploads/learning/models/user/model/1/model.json');
+  const entries = await readTar(await readFile(output));
+  assert.deepEqual(JSON.parse(entries.find(entry => entry.name === 'learning/models/user/model/1/model.json')!.data.toString()), { categories: {} });
+});
+
+test('local image download includes every manifest weight and rejects unsafe paths', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'entry-image-test-'));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const output = path.join(folder, 'image.ent');
+  const request = JSON.stringify({ name: 'AI', content: { objects: [], scenes: [], learning: { type: 'image', url: 'learning/models/u/m/1' } } });
+  let calls: string[] = [];
+  await assembleEntryArchive(request, output, { fetch: async url => {
+    calls.push(String(url));
+    return String(url).endsWith('model.json') ? Response.json({ weightsManifest: [{ paths: ['./weights.bin'] }] }) : new Response('weight data');
+  } });
+  assert.equal(calls.length, 2);
+  const entries = await readTar(await readFile(output));
+  assert.equal(entries.find(entry => entry.name === 'learning/models/u/m/1/weights.bin')?.data.toString(), 'weight data');
+  const invalid = path.join(folder, 'invalid.ent');
+  await assert.rejects(assembleEntryArchive(request, invalid, { fetch: async () => Response.json({ weightsManifest: [{ paths: ['../secret'] }] }) }), /경로/);
+  assert.deepEqual(await readdir(folder), ['image.ent']);
+});
+
 test('a public project lookup sends only the anonymous CSRF cookie to Entry', async () => {
   const id = '6a4bb5341503c832186dc170';
   const original = { id, name: 'osu!', objects: [], scenes: [], learning: { keep: true }, parent: { id: 'root' } };

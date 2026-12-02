@@ -91,6 +91,26 @@ end`);
   assert.equal(vm.errors[0]!.blockType, 'move_x');
 });
 
+test('a synchronous block failure stops other running scripts before they run', () => {
+  const { vm } = load(`object "first":
+  when start do
+    say "abc"[9]
+  end
+end
+object "second":
+  when start do
+    forward 1
+  end
+end`);
+  let moves = 0;
+  vm.ops.moveX = () => { moves++; };
+  vm.tick();
+  assert.equal(vm.state, 'stop');
+  assert.equal(vm.errors.length, 1);
+  assert.equal(moves, 0);
+  assert.ok(vm.targets.every((target) => target.threads.length === 0));
+});
+
 test('a false increment stops at its statement with the evaluated input and no repeated call', () => {
   for (const kernel of [false, true]) {
     const { vm, blocks } = load(`var total = 12

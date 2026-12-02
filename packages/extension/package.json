@@ -12,6 +12,7 @@
   "dependencies": {
     "@entropy/core": "workspace:*",
     "@entropy/vm": "workspace:*",
-    "dexie": "^4.4.7"
+    "dexie": "^4.4.7",
+    "fflate": "0.8.2"
   }
 }

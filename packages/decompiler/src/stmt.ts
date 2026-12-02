@@ -1,4 +1,4 @@
-import { exprOf, conditionOf, isJudgement, targetName } from "./expr.ts";
+import { exprOf, conditionOf, isJudgement, targetName, externalFuncLocal } from "./expr.ts";
 import {
   append,
   entropyString,
@@ -166,7 +166,7 @@ function inertValue(param: unknown): boolean {
     if (value === null || value === undefined || typeof value !== "object") continue;
     const block = value as RawBlock;
     if ((block.statements?.length ?? 0) > 0) return false;
-    if (block.type?.startsWith("func_") || block.type === "calc_rand" ||
+    if (block.type?.startsWith("func_") || block.type === "set_func_variable" || block.type === "calc_rand" ||
         block.type === "message_cast" || block.type === "message_cast_wait") return false;
     if (
       block.type === "function_field_string" ||
@@ -339,12 +339,13 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       // Keep deleted scene targets as notes because their jumps cannot run.
       if (!scene) {
         ctx.warn(
-          `장면 id '${at(0)}' 이(가) 작품에 없어 그 자리로 가는 'jump' 를 주석으로 남겼습니다.`,
+          `장면 id '${at(0)}' 이(가) 작품에 없어 'jump' 를 주석으로 남기고 스크립트를 멈춥니다.`,
         );
         return [
           entropyComment(
             `[decompile] jump ${entropyString(String(at(0)))} — 작품에 없는 장면입니다`,
           ),
+          "stop",
         ];
       }
       return [`jump ${entropyString(scene.identifier)}`];
@@ -591,12 +592,27 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     }
 
     case "append_row_to_table":
+      if (at(1) !== "ROW" && at(1) !== "COL") {
+        const property = at(1);
+        const input = property == null ? "" : `, ${typeof property === "object" ? exprOf(property, ctx) : entropyLiteral(property)}`;
+        return [`entry_table_edit("append_row_to_table", ${ctx.tableName(at(0))}${input})`];
+      }
       return [`in ${ctx.tableName(at(0))} add ${tableLine(at(1))}`];
     case "insert_row_to_table":
+      if (at(2) !== "ROW" && at(2) !== "COL") {
+        const property = at(2);
+        const input = property == null ? "" : `, ${typeof property === "object" ? exprOf(property, ctx) : entropyLiteral(property)}`;
+        return [`entry_table_edit("insert_row_to_table", ${ctx.tableName(at(0))}, ${exprOf(at(1), ctx)}${input})`];
+      }
       return [
         `in ${ctx.tableName(at(0))} insert ${tableLine(at(2))} at ${exprOf(at(1), ctx)}`,
       ];
     case "delete_row_from_table":
+      if (at(2) !== "ROW" && at(2) !== "COL") {
+        const property = at(2);
+        const input = property == null ? "" : `, ${typeof property === "object" ? exprOf(property, ctx) : entropyLiteral(property)}`;
+        return [`entry_table_edit("delete_row_from_table", ${ctx.tableName(at(0))}, ${exprOf(at(1), ctx)}${input})`];
+      }
       return [
         `remove ${ctx.tableName(at(0))} ${tableLine(at(2))} ${exprOf(at(1), ctx)}`,
       ];
@@ -622,6 +638,26 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
 
     case "ask_and_wait":
       return [`ask ${e(0)}`];
+    case "speech_to_text_convert":
+      return ['Kor', 'Eng', 'Jpn'].includes(String(at(0))) ? [`voice_record(${entropyString(String(at(0)))})`] : unsupported(ctx, block);
+    case "timed_speech_to_text_convert":
+      return ['Kor', 'Eng', 'Jpn'].includes(String(at(1))) ? [`voice_record(${entropyString(String(at(1)))}, ${e(0)})`] : unsupported(ctx, block);
+    case "insert_text_block_for_test":
+      return [`ai_predict(${e(0)})`];
+    case "set_cluster_option_k": return [`ai_cluster_set_k(${e(0)})`];
+    case "set_number_learning_option_k": return [`ai_number_set_k(${e(0)})`];
+    case "retrain_model": return ['ai_retrain()'];
+    case "set_cluster_option_centroids": return [`ai_cluster_set_initial(${entropyString(String(at(0) ?? ''))})`];
+    case "insert_data_for_test":
+      return ["ai_image_input()"];
+    case "video_capture_for_image_test":
+      return ['start', 'stop'].includes(String(at(0))) ? [`ai_image_camera(${entropyString(String(at(0)))})`] : unsupported(ctx, block);
+    case "media_pipe_video_screen":
+      return ['on', 'off'].includes(String(at(0))) ? [`camera_screen(${entropyString(String(at(0)))})`] : unsupported(ctx, block);
+    case "media_pipe_flip_camera":
+      return ['hflip', 'vflip'].includes(String(at(0))) ? [`camera_flip(${entropyString(String(at(0)))})`] : unsupported(ctx, block);
+    case "media_pipe_set_opacity_camera":
+      return [`camera_opacity(${e(0)})`];
     case "add_value_to_list":
       return [`in ${ctx.varName(at(1))} add ${listValue(e(0))}`];
     case "insert_value_to_list":
@@ -638,13 +674,12 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     case "change_variable":
       return [`${ctx.varName(at(0))} += ${e(1)}`];
     case "set_func_variable": {
+      const external = externalFuncLocal(ctx, String(at(0) ?? ""));
+      if (external) return [`entry_local_write(${entropyString(external.name)}, ${external.index}, ${e(1)})`];
       const name = ctx.funcLocalName(at(0));
       if (name === null) {
-        // Entry throws before writing a missing target; omit the failed assignment in Entropy.
-        ctx.notice(
-          `'${at(0)}' 은(는) 다른 함수의 지역변수라 엔트리에서도 값이 들어가지 않습니다. 그 문장은 옮기지 않았습니다.`,
-        );
-        return [];
+        // Preserve the failing write and its input side effects.
+        return [`entry_local_write(${entropyString(String(at(0) ?? ""))}, ${e(1)})`];
       }
       return [`${name} = ${e(1)}`];
     }

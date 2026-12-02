@@ -6,6 +6,7 @@ import { readTar } from '../packages/decompiler/src/tar.ts';
 import { localArchiveProject } from '../packages/extension/src/page/local-archive.ts';
 import { localArchiveWorkerSource } from '../packages/extension/src/page/local-archive-worker.ts';
 import { stub } from './stub.ts';
+import { projectFromArchive, readArchive } from '../packages/vm/src/offline/archive.ts';
 
 async function archive(project: unknown, assets: Map<string, Blob>): Promise<Buffer> {
   const chunks: ArrayBuffer[] = [];
@@ -29,6 +30,39 @@ function work() {
       sprite: { pictures: [{ id: 'p', filename: 'aabbpicture', imageType: 'svg', dimension: { width: 10, height: 20 } }],
         sounds: [{ id: 's', filename: 'ccddsound', ext: '.wav', duration: 1 }] } }] };
 }
+
+test('local archives include the trained text model at the path used by the offline player', async t => {
+  stub(t, globalThis, 'location' as never, { origin: 'https://playentry.org', href: 'https://playentry.org/ws/work' });
+  const original = { ...work(), learning: { type: 'text', isActive: true, url: 'learning/models/user/model/1', classes: [{ name: 'a' }] } };
+  const { project, assets } = localArchiveProject(original);
+  const item = assets.find(asset => asset.label === 'AI 텍스트 학습 모델');
+  assert.equal(item?.url, 'https://playentry.org/uploads/learning/models/user/model/1/model.json');
+  assert.equal(item?.name, 'learning/models/user/model/1/model.json');
+  assert.equal(item?.optional, undefined);
+  const files = new Map(assets.map(asset => [asset.name, new Blob([asset === item ? '{"categories":{"a":true}}' : 'asset'])]));
+  const loaded = projectFromArchive(await readArchive(await archive(project, files)));
+  assert.deepEqual(loaded.project.learning, original.learning);
+  assert.equal(new TextDecoder().decode(loaded.files.get(item!.name)), '{"categories":{"a":true}}');
+});
+
+test('unsafe or inactive AI model URLs are never requested during local archive creation', t => {
+  stub(t, globalThis, 'location' as never, { origin: 'https://playentry.org' });
+  for (const learning of [
+    { type: 'text', url: 'https://evil.example/model' },
+    { type: 'text', url: 'learning/models/../../secret' },
+    { type: 'text', isActive: false, url: 'learning/models/user/model/1' },
+  ]) {
+    assert.equal(localArchiveProject({ ...work(), learning }).assets.some(asset => asset.label === 'AI 텍스트 학습 모델'), false);
+  }
+});
+
+test('local archives include numeric classifiers for offline inference', t => {
+  stub(t, globalThis, 'location' as never, { origin: 'https://playentry.org' });
+  const { assets } = localArchiveProject({ ...work(), learning: { type: 'number', url: 'learning/models/u/m/7' } });
+  const item = assets.find(asset => asset.label === 'AI 숫자 학습 모델');
+  assert.equal(item?.name, 'learning/models/u/m/7/model.json');
+  assert.equal(item?.url, 'https://playentry.org/uploads/learning/models/u/m/7/model.json');
+});
 
 test('local export produces a native gzip/TAR archive, preserves UTF-8 metadata and packages undecodable media bytes unchanged', async t => {
   stub(t, globalThis, 'location' as never, { origin: 'https://playentry.org', href: 'https://playentry.org/ws/work' });

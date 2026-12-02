@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { link, mkdtemp, open, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { entryArchiveBytes, entryArchiveProject, type EntryArchiveAsset } from '@entropy/core/entry-archive';
+import { entryArchiveBytes, entryArchiveProject, imageModelAssets, type EntryArchiveAsset } from '@entropy/core/entry-archive';
 
 const ENTRY = 'https://playentry.org';
 const REQUEST_LIMIT = 128 * 1024 * 1024;
@@ -265,11 +265,24 @@ export async function assembleEntryArchive(
 ): Promise<number> {
   const { name, content } = readDownloadRequest(body);
   const { project, assets } = entryArchiveProject({ ...content, name: content.name ?? name }, ENTRY);
+  const learning = (content as { learning?: { type?: string; isActive?: boolean; url?: string } }).learning;
+  const preload = new Map<string, Blob>();
+  if ((learning?.type === 'image' || learning?.type === 'regression' || learning?.type === 'logisticRegression') && learning.isActive !== false && typeof learning.url === 'string') {
+    const folder = learning.url.replace(/^\/+|\/+$/g, '');
+    if (!/^learning\/models\/[\w/-]+$/.test(folder) || folder.split('/').includes('..')) throw new Error('AI 이미지 모델 주소가 올바르지 않습니다.');
+    const model: EntryArchiveAsset = { name: `${folder}/model.json`, url: `${ENTRY}/uploads/${folder}/model.json`, label: 'AI 이미지 학습 모델' };
+    const blob = await downloadAsset(model, AbortSignal.timeout(ASSET_TIMEOUT_MS), options.fetch ?? fetch);
+    if (!blob || blob.size > 16 * 1024 * 1024) throw new Error('AI 이미지 모델 파일 크기가 올바르지 않습니다.');
+    let manifest: unknown;
+    try { manifest = JSON.parse(await blob.text()); } catch { throw new Error('AI 이미지 모델 파일이 올바르지 않습니다.'); }
+    assets.push(...imageModelAssets({ learning }, ENTRY, manifest));
+    preload.set(model.name, blob);
+  }
   return writeDownload(target, async part => {
     const file = await open(part, 'wx', 0o600);
     const controller = new AbortController();
     const bytes = entryArchiveBytes(project, assets.map(asset => asset.name), id =>
-      downloadAsset(assets[id]!, controller.signal, options.fetch ?? fetch), options.progress);
+      Promise.resolve(preload.get(assets[id]!.name) ?? downloadAsset(assets[id]!, controller.signal, options.fetch ?? fetch)), options.progress);
     try {
       let size = 0;
       for (;;) {

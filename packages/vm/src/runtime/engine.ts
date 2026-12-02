@@ -38,6 +38,10 @@ import { ThreadStop, createOps, type Ops } from './ops.ts';
 import { SaveStore, functionName } from './save.ts';
 import { Extras } from './extras.ts';
 import { blockOfError, snapshotVm, RuntimeBlockError, type GeneratedTrace, type RuntimeValue, type VmSnapshot, type RuntimeErrorCode } from './diagnostics.ts';
+import { TextLearning, type MorphAnalyzer } from './text-learning.ts';
+import { ClusterLearning } from './cluster-learning.ts';
+import { NumberLearning } from './number-learning.ts';
+import { DecisionTreeLearning } from './decision-tree-learning.ts';
 
 // Entry floors the interval in milliseconds, so actual tick cadence can exceed the nominal rate.
 export const DEFAULT_FPS = 64;
@@ -56,6 +60,7 @@ export interface EntryProjectLike {
   name?: string;
   // Entry shows the speech recognition monitor when this lists 'audio'.
   aiUtilizeBlocks?: unknown;
+  learning?: Record<string, unknown>;
 }
 
 export interface SpeechEngine {
@@ -132,7 +137,7 @@ function sameItems<T>(left: T[], right: T[], equal: (a: T, b: T) => boolean): bo
 }
 
 function sameCompileInput(left: CompileInput, right: CompileInput): boolean {
-  return sameItems(left.objects, right.objects,
+  return left.clusterTraining === right.clusterTraining && left.numberTraining === right.numberTraining && sameItems(left.objects, right.objects,
     (a, b) => a.id === b.id && a.scene === b.scene && a.script === b.script)
     && sameItems(left.variables, right.variables,
       (a, b) => a.id === b.id && a.variableType === b.variableType && a.sharedList === b.sharedList)
@@ -170,6 +175,10 @@ export const GUEST = ' ';
 const STORE_FLUSH_MS = 1000;
 
 export interface VmOptions {
+  regressionLearning?: RegressionLearningHost | null;
+  videoInput?: VideoInput | null;
+  imageLearning?: ImageLearningHost | null;
+  textAnalyzer?: () => Promise<MorphAnalyzer>;
   liveEditing?: boolean;
   renderer?: Renderer | null;
   audio?: AudioEngine | null;
@@ -196,6 +205,34 @@ export interface VmOptions {
   store?: VariableStore | null;
   // Disable the kernel to keep all functions on the block execution path.
   kernel?: boolean;
+}
+
+// The embedding host owns camera/model setup and may provide it independently
+// of the VM; without it, image blocks report that the subsystem is unavailable.
+export interface ImageLearningHost {
+  labels: string[];
+  start(): boolean;
+  stop(): void;
+  // The browser host owns the dialog, project pause/resume, and its result.
+  openInput?(signal: AbortSignal): Promise<void>;
+  getResult(index?: number): { className: string | number; probability: number };
+}
+
+export interface RegressionLearningHost {
+  readonly accuracy: unknown;
+  predict(values: number[]): Promise<number>;
+}
+export interface LogisticLearningHost { result: Record<string, unknown> | undefined; predict(values: number[]): Promise<Array<{ className: unknown; probability: number }>> }
+export interface SvmLearningHost { result: Record<string, unknown> | undefined; predict(values: number[]): Promise<unknown> }
+
+export interface VideoInput {
+  initialize?(): Promise<void>;
+  open(deviceId?: string): Promise<void>;
+  close(): void;
+  reset?(): void;
+  show?(): void;
+  flip?(axis: unknown): void;
+  opacity?(value: number): void;
 }
 
 // Use the supplied store for persistent shared values; without one they survive only VM restarts.
@@ -232,6 +269,19 @@ export interface VmError {
 }
 
 export class Vm implements Project {
+  clusterLearning: ClusterLearning | null = null;
+  regressionLearning: RegressionLearningHost | null;
+  videoInput: VideoInput | null;
+  imageLearning: ImageLearningHost | null;
+  learningType = '';
+  learningActive = false;
+  learningHasModelPath = false;
+  textLearning: TextLearning | null = null;
+  numberLearning: NumberLearning | null = null;
+  logisticLearning: LogisticLearningHost | null = null;
+  decisionTreeLearning: DecisionTreeLearning | null = null;
+  svmLearning: SvmLearningHost | null = null;
+  private textAnalyzer?: () => Promise<MorphAnalyzer>;
   readonly liveCode: LiveCode | null;
   scenes: Scene[] = [];
   targets: Target[] = [];
@@ -245,6 +295,11 @@ export class Vm implements Project {
   speechInput: SpeechInput | null;
   renderer: Renderer | null;
   audio: AudioEngine | null;
+  // Keep block-visible sound settings when playback is disabled.
+  soundVolume = 1;
+  soundSpeed = 1;
+  functionLocalDefaults: Record<string, unknown> = Object.create(null);
+  private functionLocalSnapshot: Record<string, unknown> | null = null;
   readonly cast = cast;
   readonly extras = new Extras(this);
   readonly save = new SaveStore(this);
@@ -259,7 +314,14 @@ export class Vm implements Project {
   touch: boolean;
   user: EntryUser | null;
 
-  state: 'stop' | 'run' | 'pause' = 'stop';
+  state: 'stop' | 'run' | 'pause' | 'stopping' = 'stop';
+  private executorPromises = new Set<Promise<unknown>>();
+  private stepPromises: Promise<unknown>[] | null = null;
+  private stopPending: Promise<void> | null = null;
+  private cancelStop: (() => void) | null = null;
+  private valueContinuations = new Map<Thread, { promise: Promise<void>; resolve(): void }>();
+  private asyncWaits = new WeakMap<Thread, { done: boolean; failed: boolean }>();
+  stopEpoch = 0;
   currentSceneId = '';
   private startSceneId = '';
   clock = 0;
@@ -283,6 +345,13 @@ export class Vm implements Project {
   mouseDown = false;
   clickedEntityId: string | null = null;
   private tableCloseAt: number | null = null;
+
+  // Entry updates the shared answer at submission time, before scripts resume.
+  submitAnswer(value: string): void {
+    if (this.question === null || this.pendingAnswer !== null) return;
+    this.answer = value || 0;
+    this.pendingAnswer = value;
+  }
   errors: VmError[] = [];
   // Keep failure state through stop and reset so it can still be inspected.
   lastError: VmError | null = null;
@@ -329,6 +398,10 @@ export class Vm implements Project {
   private functionScripts = new Map<number, ParsedSource>();
 
   constructor(options: VmOptions = {}) {
+    this.regressionLearning = options.regressionLearning ?? null;
+    this.videoInput = options.videoInput ?? null;
+    this.imageLearning = options.imageLearning ?? null;
+    this.textAnalyzer = options.textAnalyzer;
     this.liveCode = options.liveEditing ? new LiveCode() : null;
     this.renderer = options.renderer ?? null;
     this.audio = options.audio ?? null;
@@ -389,6 +462,14 @@ export class Vm implements Project {
   }
 
   private *loadSteps(project: EntryProjectLike): Generator<void, void, unknown> {
+    this.clusterLearning = project.learning?.type === 'cluster' && project.learning.isActive !== false ? new ClusterLearning(project.learning) : null;
+    this.imageLearning?.stop();
+    this.learningType = String(project.learning?.type ?? '');
+    this.learningActive = !!project.learning && project.learning.isActive !== false;
+    this.learningHasModelPath = !!project.learning?.url || !!project.learning?._entropyModelUrl;
+    this.textLearning = project.learning && this.textAnalyzer ? new TextLearning(project.learning, this.textAnalyzer) : null;
+    this.numberLearning = project.learning?.type === 'number' && project.learning.isActive !== false ? new NumberLearning(project.learning) : null;
+    this.decisionTreeLearning = project.learning?.type === 'decisionTree' && project.learning.isActive !== false ? new DecisionTreeLearning(project.learning) : null;
     this.lastError = null;
     this.masks.clear();
     // Match Entry's project speed fallback and use it for timed blocks.
@@ -560,11 +641,16 @@ export class Vm implements Project {
         content: parsed(fn.content, index, this.functionScripts, nextFunctionScripts) });
       yield;
     }
-    const input: CompileInput = { liveEditing: this.liveCode !== null, objects, functions,
+    const input: CompileInput = { liveEditing: this.liveCode !== null, clusterTraining: this.clusterLearning !== null, numberTraining: this.numberLearning !== null, objects, functions,
       variables: this.variables.map(variable => ({ id: variable.id, sharedList: variable.isList && !variable.objectId })),
       scenes: this.scenes, messages: this.messages, tables: this.tables };
     this.objectScripts = nextObjectScripts;
     this.functionScripts = nextFunctionScripts;
+    this.functionLocalDefaults = Object.create(null);
+    this.functionLocalSnapshot = null;
+    for (const fn of functions) for (const local of fn.localVariables ?? []) {
+      this.functionLocalDefaults[local.id] = local.value;
+    }
     const reuse = cacheable && this.compileInput !== null && this.compiledProgram !== null
       && this.compiledFactory !== null && sameCompileInput(this.compileInput, input);
     this.compileInput = input;
@@ -590,6 +676,7 @@ export class Vm implements Project {
     this.scripts = program.plans.map((plan) => ({
       event: plan.event,
       filter: plan.filter,
+      filterValues: plan.filterValues,
       blockId: plan.blockId,
       body: built.scripts[plan.index]!,
     }));
@@ -744,10 +831,10 @@ export class Vm implements Project {
       const changed = new Set<string>();
       const scripts = factoryProgram.plans.filter(plan => plan.targetIndex === index).map(plan => {
         const kept = old.get(plan.blockId);
-        if (kept && (this.liveCode ? kept.event === plan.event && kept.filter === plan.filter
+        if (kept && (this.liveCode ? kept.event === plan.event && kept.filter === plan.filter && JSON.stringify(kept.filterValues) === JSON.stringify(plan.filterValues)
           : !functionsChanged && before!.get(plan.blockId) === after!.get(plan.blockId))) return kept;
         changed.add(plan.blockId);
-        return { event: plan.event, filter: plan.filter, blockId: plan.blockId, body: built.scripts[plan.index]! };
+        return { event: plan.event, filter: plan.filter, filterValues: plan.filterValues, blockId: plan.blockId, body: built.scripts[plan.index]! };
       });
       const next = new Map(scripts.map(script => [script.blockId, script]));
       const restartedEntities = new Map<CompiledScript, Set<Entity>>();
@@ -873,6 +960,8 @@ export class Vm implements Project {
 
   compiledSource(project: EntryProjectLike): string {
     const input: CompileInput = {
+      clusterTraining: project.learning?.type === 'cluster' && project.learning.isActive !== false,
+      numberTraining: project.learning?.type === 'number' && project.learning.isActive !== false,
       objects: project.objects.map((raw) => ({
         id: String(raw.id),
         scene: String(raw.scene ?? this.targetOf(String(raw.id))?.sceneId ?? this.currentSceneId),
@@ -990,6 +1079,7 @@ export class Vm implements Project {
   }
 
   private snapshot(): void {
+    this.functionLocalSnapshot = { ...this.functionLocalDefaults };
     for (const variable of this.variables) {
       variable.takeSnapshot();
     }
@@ -1009,6 +1099,9 @@ export class Vm implements Project {
       this.speech?.resume?.();
       return;
     }
+    // Entry's direct toggleRun during stopping sets run, but the outstanding
+    // stop still completes and restores the snapshot.
+    if (this.state === 'stopping') { this.state = 'run'; return; }
     // Entry snapshots the current editor state each time execution starts.
     // Changes made while stopped become the baseline for this run.
     this.snapshot();
@@ -1028,8 +1121,47 @@ export class Vm implements Project {
     if (this.currentSceneId !== (this.scenes[0]?.id ?? '')) this.fireEvent('when_scene_start');
   }
 
-  stop(): void {
+  stop(): void | Promise<void> {
+    if (this.stopPending) return this.stopPending;
+    this.stopEpoch++;
+    this.state = 'stopping';
+    this.beforeStop();
+    if (this.executorPromises.size) {
+      const cancel = new Promise<void>((resolve) => { this.cancelStop = resolve; });
+      const waiting = Promise.race([Promise.all([...this.executorPromises]).catch(() => undefined), cancel]).then(() => {
+        if (this.stopPending !== waiting) return;
+        this.stopPending = null;
+        this.cancelStop = null;
+        this.finishStop();
+      });
+      this.stopPending = waiting;
+      return waiting;
+    }
+    this.finishStop();
+  }
+
+  // Disposal must not retain a host indefinitely for an unresolved request.
+  forceStop(): void {
+    this.stopEpoch++;
+    this.stopPending = null;
+    this.cancelStop?.();
+    this.cancelStop = null;
+    this.executorPromises.clear();
+    this.beforeStop();
+    this.finishStop();
+  }
+
+  private beforeStop(): void {
+    if (this.videoInput?.reset) this.videoInput.reset(); else this.videoInput?.close();
+    this.sttRecording?.abort();
+    this.sttRecording = null;
+  }
+
+  private finishStop(): void {
+    this.clusterLearning?.reset();
+    this.numberLearning?.reset();
     this.state = 'stop';
+    this.imageLearning?.stop();
     this.pendingMessages = [];
     this.timeouts = [];
     this.pendingFunctions.clear();
@@ -1043,14 +1175,15 @@ export class Vm implements Project {
       for (const clone of target.clones.slice()) clone.removeClone();
       this.resetEntity(target.entity);
     }
+    for (const continuation of this.valueContinuations.values()) continuation.resolve();
+    this.valueContinuations.clear();
     // Shared and realtime values stay live; ordinary values return to the saved snapshot.
     for (const variable of this.variables) variable.loadSnapshot();
+    this.restoreFunctionLocals();
     this.audio?.stopAll();
     this.audio?.stopBgm();
     this.speech?.stop();
     // Entry's `beforeStop` ends a recording with an empty result.
-    this.sttRecording?.abort();
-    this.sttRecording = null;
     // Clear audio pause state on stop or the next run can stay silent.
     this.audio?.resume?.();
     this.speech?.resume?.();
@@ -1062,6 +1195,30 @@ export class Vm implements Project {
     this.currentSceneId = this.firstSceneId();
     this.renderer?.setScene?.(this.currentSceneId);
     this.extras.stopped();
+  }
+
+  trackExecutorPromise<T>(promise: Promise<T>): Promise<T> {
+    this.stepPromises?.push(promise);
+    return promise;
+  }
+
+  private registerExecutorPromises(promises: Promise<unknown>[]): void {
+    for (const promise of promises) {
+      this.executorPromises.add(promise);
+      void promise.then(() => this.executorPromises.delete(promise), () => this.executorPromises.delete(promise));
+    }
+  }
+
+  private updateValueContinuation(thread: Thread): void {
+    const current = this.valueContinuations.get(thread);
+    if (thread.done || !thread.hasValueContinuation) {
+      if (current) { this.valueContinuations.delete(thread); current.resolve(); }
+    } else if (!current) {
+      let resolve!: () => void;
+      const promise = new Promise<void>(done => { resolve = done; });
+      this.valueContinuations.set(thread, { promise, resolve });
+      if (this.stepPromises) { this.stepPromises.length = 0; this.stepPromises.push(promise); }
+    } else if (this.stepPromises) { this.stepPromises.length = 0; this.stepPromises.push(current.promise); }
   }
 
   pause(finishValues = true): void {
@@ -1083,6 +1240,7 @@ export class Vm implements Project {
   }
 
   private resetExecution(): void {
+    this.restoreFunctionLocals();
     this.timeouts = [];
     this.pendingFunctions.clear();
     for (const target of this.targets) {
@@ -1104,6 +1262,8 @@ export class Vm implements Project {
     this.pendingMessages = [];
     this.openTable(null);
     this.currentSceneId = this.firstSceneId();
+    this.soundVolume = 1;
+    this.soundSpeed = 1;
     this.audio?.setVolume(1);
     this.audio?.setSpeed(1);
     this.clearTimer();
@@ -1111,11 +1271,17 @@ export class Vm implements Project {
     this.clearQuestion();
   }
 
+  private restoreFunctionLocals(): void {
+    if (!this.functionLocalSnapshot) return;
+    for (const key of Object.keys(this.functionLocalDefaults)) delete this.functionLocalDefaults[key];
+    Object.assign(this.functionLocalDefaults, this.functionLocalSnapshot);
+  }
+
   advance(timestamp: number): void {
     if (this.state !== 'run') {
       this.lastTime = timestamp;
       try {
-        if (this.state === 'pause' && this.finishPausedValues && this.flushFunctionCalls()) this.renderer?.flush();
+        if (((this.state === 'pause' && this.finishPausedValues) || this.state === 'stopping') && this.flushFunctionCalls()) this.renderer?.flush();
       } catch (error) {
         this.fail(error);
       }
@@ -1158,6 +1324,7 @@ export class Vm implements Project {
 
   // Manual ticks include one animation phase; advance flushes once after all catch-up ticks.
   tick(deltaMs = 1000 / this.frameRate, flushFunctions = true): void {
+    if (this.state !== 'run') return;
     this.clock += deltaMs;
     this.frame += 1;
     // Auto-close table windows using engine time so pauses stop their countdown.
@@ -1177,6 +1344,7 @@ export class Vm implements Project {
         continue;
       }
       const threads = target.threads;
+      let lastPromises: Promise<unknown>[] | null = null;
       for (let j = 0; j < threads.length; j += 1) {
         const thread = threads[j]!;
         if (thread.done) {
@@ -1184,8 +1352,16 @@ export class Vm implements Project {
           j -= 1;
           continue;
         }
-        if (!thread.waitingAnimation) this.runThread(thread);
+        if (!thread.waitingAnimation) {
+          this.stepPromises = [];
+          this.runThread(thread);
+          lastPromises = this.stepPromises;
+          this.stepPromises = null;
+        }
+        // A block error stops the work; do not continue the old frame after reset.
+        if (this.state !== 'run') return;
       }
+      if (lastPromises) this.registerExecutorPromises(lastPromises);
     }
     this.extras.frame();
     this.flushMessages();
@@ -1207,7 +1383,10 @@ export class Vm implements Project {
     for (const thread of pending) {
       this.pendingFunctions.delete(thread);
       if (thread.done || !thread.waitingAnimation) continue;
-      ran = this.runThread(thread, this.state === 'pause') || ran;
+      this.stepPromises = [];
+      ran = this.runThread(thread, this.state === 'pause' || this.state === 'stopping') || ran;
+      this.registerExecutorPromises(this.stepPromises);
+      this.stepPromises = null;
     }
     return ran;
   }
@@ -1218,7 +1397,12 @@ export class Vm implements Project {
 
   private runThread(thread: Thread, finishingValues = false): boolean {
     try {
-      if (finishingValues) return thread.finishValueCalls();
+      if (finishingValues && this.state === 'stopping' && thread.awaitingAsync && !this.asyncWaits.get(thread)?.done) return false;
+      if (finishingValues && this.state === 'stopping' && thread.awaitingAsync && this.asyncWaits.get(thread)?.failed) {
+        thread.step(true);
+        return true;
+      }
+      if (finishingValues) return thread.finishValueCalls(this.state === 'stopping');
       thread.step();
     } catch (error) {
       thread.done = true;
@@ -1230,7 +1414,19 @@ export class Vm implements Project {
       this.errors.push(record);
       this.lastError = record;
       this.onError?.(record);
+      // Entry stops the whole running work for both synchronous block errors and
+      // rejected block promises. Probes and paused work are not running works.
+      if (this.state === 'run') this.stop();
     } finally {
+      if (thread.awaitingAsync && this.stepPromises?.length) {
+        const wait = { done: false, failed: false };
+        this.asyncWaits.set(thread, wait);
+        void Promise.all(this.stepPromises).then(() => { wait.done = true; }, () => {
+          wait.done = true; wait.failed = true;
+          if (this.state === 'stopping' && !thread.done && thread.awaitingAsync) this.runThread(thread, true);
+        });
+      }
+      this.updateValueContinuation(thread);
       if (thread.waitingAnimation && !thread.done) this.pendingFunctions.add(thread);
       else this.pendingFunctions.delete(thread);
     }
@@ -1368,7 +1564,7 @@ export class Vm implements Project {
       if (script.event !== event) {
         continue;
       }
-      if (filter !== undefined && script.filter !== null && script.filter !== filter) {
+      if (filter !== undefined && (script.filterValues ? !script.filterValues.includes(filter) : script.filter !== null && script.filter !== filter)) {
         continue;
       }
       const thread = new Thread(target, entity, script);
@@ -1426,6 +1622,7 @@ export class Vm implements Project {
 
   // Restore objects and clear clones, effects, pens, and scripts when leaving a scene.
   private resetSceneDuringRun(sceneId: string): void {
+    if (this.state !== 'run') return;
     for (const target of this.targets) {
       if (target.sceneId !== sceneId) {
         continue;

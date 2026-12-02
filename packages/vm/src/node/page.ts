@@ -310,7 +310,7 @@ try {
     handle.start();
     showRunState();
   };
-  const RUN_LABEL = { stop: '시작', run: '일시정지', pause: '이어서 하기' };
+  const RUN_LABEL = { stop: '시작', run: '일시정지', pause: '이어서 하기', stopping: '정지 중' };
   const showRunState = () => {
     const state = handle.vm.state;
     runButton.textContent = RUN_LABEL[state] || RUN_LABEL.stop;

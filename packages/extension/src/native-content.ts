@@ -60,6 +60,7 @@ void readSettings().catch(error => {
   if (!clearChanged) clear = settings.cacheClear;
   const script = document.createElement('script');
   script.src = api.runtime.getURL('page/native-cache.js');
+  script.dataset.entropyKhaiiiRoot = api.runtime.getURL('vendor/entropy/khaiii/');
   script.type = 'module';
   script.dataset.entropyNativeCache = on ? '1' : '0';
   script.dataset.entropyClear = String(clear);

@@ -15,10 +15,19 @@ const result = await Bun.build({
 if (!result.success) throw new Error(result.logs.map(String).join('\n'));
 const js = (await result.outputs[0]!.text()).replaceAll('</script', '<\\/script');
 const images = path.join(root, 'node_modules/@entrylabs/entry/images');
+const khaiii = path.join(root, 'packages/vm/node_modules/khaiii/dist');
 const builtins: Record<string, string> = {};
+builtins['tensorflow/tf.min.js'] = fs.readFileSync(path.join(root, 'packages/vm/node_modules/@tensorflow/tfjs/dist/tf.min.js')).toString('base64');
+builtins['libsvm/libsvm.js'] = fs.readFileSync(path.join(root, 'packages/vm/node_modules/libsvm-js/dist/browser/asm/libsvm.js')).toString('base64');
 for (const file of ['_1x1.png', ...fs.readdirSync(path.join(images, 'media')).map(name => `media/${name}`)]) {
   if (!/\.(?:png|svg|mp3|wav|ogg)$/i.test(file)) continue;
   builtins[`images/${file}`] = fs.readFileSync(path.join(images, file)).toString('base64');
+}
+for (const name of ['khaiii.js', 'libkhaiii.wasm']) {
+  builtins[`khaiii/${name}`] = fs.readFileSync(path.join(khaiii, name)).toString('base64');
+}
+for (const name of fs.readdirSync(path.join(khaiii, 'resources'))) {
+  builtins[`khaiii/resources/${name}`] = fs.readFileSync(path.join(khaiii, 'resources', name)).toString('base64');
 }
 // Keep license notices with the single-file distribution, including Pixi's dependencies.
 const notices: string[] = [];
@@ -47,6 +56,9 @@ function includeNotices(folder: string, dependencies: boolean): void {
 }
 includeNotices(path.join(root, 'packages/vm/node_modules/pixi.js'), true);
 includeNotices(path.join(root, 'packages/vm/node_modules/dexie'), true);
+includeNotices(path.join(root, 'packages/vm/node_modules/khaiii'), true);
+includeNotices(path.join(root, 'packages/vm/node_modules/libsvm-js'), true);
+notices.push(`TensorFlow.js 4.22.0, Apache-2.0\n${fs.readFileSync(path.join(root, 'packages/vm/node_modules/khaiii/LICENSE'), 'utf8')}`);
 includeNotices(path.join(root, 'node_modules/@entrylabs/entry'), false);
 const licenseText = notices.join('\n\n').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const html = `<!doctype html>

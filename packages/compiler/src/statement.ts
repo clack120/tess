@@ -1300,12 +1300,101 @@ function rejectRuntimeTransparent(name: string, node: Node, ctx: Context): null 
 
 function compileCallStatement(node: ExpressionStatementNode, ctx: Context): EntryBlock[] {
   const call = node.expression;
+  if (call.callee === 'entry_local_write') {
+    const [id, next, third] = call.arguments;
+    if (id?.type !== 'String' || !next || (call.arguments.length !== 2 && call.arguments.length !== 3)) {
+      return blocksOf([ctx.error(call, 'entry_local_write() 에는 지역변수 ID와 값을 지정하세요.')]);
+    }
+    const local = call.arguments.length === 3 && next.type === 'Number'
+      ? ctx.functionByName.get(id.value)?.localVariables[next.value] : undefined;
+    if (call.arguments.length === 3 && (!local || !third)) {
+      return blocksOf([ctx.error(call, '함수 지역변수를 찾지 못했습니다.')]);
+    }
+    const value = third ?? next;
+    const compiled = compileValue(value, ctx);
+    return compiled ? [ctx.block('set_func_variable', [local?.id ?? id.value, compiled, null])] : [];
+  }
+  if (call.callee === 'entry_table_edit') {
+    const [kind, target, ...args] = call.arguments;
+    if (kind?.type !== 'String' || !['append_row_to_table', 'insert_row_to_table', 'delete_row_from_table'].includes(kind.value)) {
+      return blocksOf([ctx.error(call, 'entry_table_edit() 에 지원되는 표 수정 블록 이름을 지정하세요.')]);
+    }
+    const table = target?.type === 'Identifier' ? ctx.tableByName.get(target.name) : undefined;
+    if (!table) return blocksOf([ctx.error(call, 'entry_table_edit() 의 두 번째 인자는 테이블이어야 합니다.')]);
+    const append = kind.value === 'append_row_to_table';
+    if (args.length < (append ? 0 : 1) || args.length > (append ? 1 : 2)) {
+      return blocksOf([ctx.error(call, 'entry_table_edit() 의 인자 수가 올바르지 않습니다.')]);
+    }
+    const position = append ? null : compileValue(args[0]!, ctx);
+    if (!append && !position) return [];
+    const field = args[append ? 0 : 1];
+    let property: EntryParam = null;
+    if (field?.type === 'String' || field?.type === 'Boolean' || field?.type === 'Number') property = field.value;
+    else if (field?.type === 'Unary' && field.operator === '-' && field.argument.type === 'Number') property = -field.argument.value;
+    else if (field) {
+      property = compileValue(field, ctx);
+      if (!property) return [];
+    }
+    return [ctx.block(kind.value, append ? [table.id, property] : [table.id, position, property])];
+  }
+  if (call.callee === 'ai_cluster_set_k') {
+    if (call.arguments.length !== 1) return blocksOf([ctx.error(call, 'ai_cluster_set_k()에는 값 하나가 필요합니다.')]);
+    const value = compileValue(call.arguments[0], ctx);
+    return value ? [ctx.block('set_cluster_option_k', [value, null])] : [];
+  }
+  if (call.callee === 'ai_number_set_k') {
+    if (call.arguments.length !== 1) return blocksOf([ctx.error(call, 'ai_number_set_k()에는 값 하나가 필요합니다.')]);
+    const value = compileValue(call.arguments[0], ctx);
+    return value ? [ctx.block('set_number_learning_option_k', [value, null])] : [];
+  }
+  if (call.callee === 'ai_retrain') {
+    if (call.arguments.length !== 0) return blocksOf([ctx.error(call, 'ai_retrain()에는 인자를 넣지 않습니다.')]);
+    return [ctx.block('retrain_model', [null])];
+  }
+  if (call.callee === 'ai_cluster_set_initial') {
+    const value = call.arguments[0];
+    if (call.arguments.length !== 1 || value?.type !== 'String') return blocksOf([ctx.error(call, 'ai_cluster_set_initial()에는 문자열이 필요합니다.')]);
+    return [ctx.block('set_cluster_option_centroids', [value.value, null])];
+  }
+  if (call.callee === 'camera_screen' || call.callee === 'camera_flip') {
+    const field = call.arguments[0];
+    const valid = call.callee === 'camera_screen' ? ['on', 'off'] : ['hflip', 'vflip'];
+    if (call.arguments.length !== 1 || field?.type !== 'String' || !valid.includes(field.value)) {
+      return blocksOf([ctx.error(call, `${call.callee}()에는 ${valid.map(v => `"${v}"`).join(' 또는 ')}을 지정하세요.`)]);
+    }
+    return [ctx.block(call.callee === 'camera_screen' ? 'media_pipe_video_screen' : 'media_pipe_flip_camera', [field.value, null])];
+  }
+  if (call.callee === 'camera_opacity') {
+    if (call.arguments.length !== 1) return blocksOf([ctx.error(call, 'camera_opacity()에는 투명도 하나를 지정하세요.')]);
+    const value = compileValue(call.arguments[0], ctx);
+    return value ? [ctx.block('media_pipe_set_opacity_camera', [value, null])] : [];
+  }
+  if (call.callee === 'ai_image_input') {
+    if (call.arguments.length !== 0) return blocksOf([ctx.error(call, 'ai_image_input()에는 인자를 넣지 않습니다.')]);
+    return [ctx.block('insert_data_for_test', [null])];
+  }
+  if (call.callee === 'ai_image_camera') {
+    const mode = call.arguments[0];
+    if (call.arguments.length !== 1 || mode?.type !== 'String' || !['start', 'stop'].includes(mode.value)) {
+      return blocksOf([ctx.error(call, 'ai_image_camera()에는 "start" 또는 "stop"을 지정하세요.')]);
+    }
+    return [ctx.block('video_capture_for_image_test', [mode.value, null])];
+  }
+  if (call.callee === 'ai_predict') {
+    if (call.arguments.length !== 1) return blocksOf([ctx.error(call, 'ai_predict() 에는 문자열 하나가 필요합니다.')]);
+    const text = compileValue(call.arguments[0], ctx);
+    return text ? [ctx.block('insert_text_block_for_test', [text, null])] : [];
+  }
   if (call.callee === 'voice_record') {
     const language = call.arguments[0];
-    if (call.arguments.length !== 1 || language?.type !== 'String' || !['Kor', 'Eng', 'Jpn'].includes(language.value)) {
-      return blocksOf([ctx.error(call, 'voice_record() 에는 "Kor", "Eng", "Jpn" 중 하나를 지정하세요.')]);
+    if ((call.arguments.length !== 1 && call.arguments.length !== 2) || language?.type !== 'String' || !['Kor', 'Eng', 'Jpn'].includes(language.value)) {
+      return blocksOf([ctx.error(call, 'voice_record() 에는 언어와 선택적인 녹음 시간을 지정하세요. 언어는 "Kor", "Eng", "Jpn" 중 하나입니다.')]);
     }
     ctx.aiUtilizeBlocks.add('audio');
+    if (call.arguments.length === 2) {
+      const duration = compileValue(call.arguments[1], ctx);
+      return duration ? [ctx.block('timed_speech_to_text_convert', [duration, language.value, null])] : [];
+    }
     return [ctx.block('speech_to_text_convert', [language.value, null])];
   }
   const fn = ctx.functionByName.get(call.callee);

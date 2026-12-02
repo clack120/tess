@@ -847,6 +847,16 @@ function assemble(program: ProgramNode, ctx: Context, options: CompileOptions): 
 
   const description = textField('description');
   if (description !== undefined) project.description = description;
+  const learningField = fields.get('learning_json');
+  if (learningField?.type === 'String') {
+    try {
+      const learning: unknown = JSON.parse(learningField.value);
+      if (!learning || typeof learning !== 'object' || Array.isArray(learning)) throw new Error();
+      project.learning = learning as Record<string, unknown>;
+    } catch {
+      ctx.error(learningField, 'learning_json에는 JSON 객체 문자열을 넣어야 합니다.');
+    }
+  }
   return project;
 }
 

@@ -80,8 +80,6 @@ export function isNumber(value: unknown): boolean {
 // Use plain doubles once decimal rounding cannot recover additional precision.
 const MAX_DECIMALS = 20;
 
-const TENTHS: number[] = Array.from({ length: MAX_DECIMALS + 1 }, (_, at) => 10 ** -at);
-
 // Stop counting decimals once snap would leave the value unchanged.
 const DECIMAL_CAP = MAX_DECIMALS + 1;
 
@@ -130,31 +128,6 @@ export function decimalsBelow(a: number, limit: number): number {
   return low;
 }
 
-// Beyond this tail, decimal grid spacing is finer than the gap between doubles.
-function gridWall(a: number): number {
-  let low = 0;
-  let high = DECIMAL_CAP;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (a * TENS[middle]! >= EXACT_LIMIT) {
-      high = middle;
-    } else {
-      low = middle + 1;
-    }
-  }
-  return a * TENS[low]! >= EXACT_LIMIT ? low : DECIMAL_CAP + 1;
-}
-
-// Stop at the rounding limit because longer tails cannot change snap's result.
-function tailOf(x: number, wall: number): number {
-  if (Number.isInteger(x)) {
-    return 0;
-  }
-  const a = x < 0 ? -x : x;
-  const below = wall - 1;
-  return readsBack(a, below) ? decimalsBelow(a, below) : DECIMAL_CAP;
-}
-
 // Count table decimal tails once so the kernel can reuse them on every read.
 export function decimals(x: number): number {
   if (Number.isInteger(x)) {
@@ -163,115 +136,62 @@ export function decimals(x: number): number {
   return decimalsBelow(x < 0 ? -x : x, DECIMAL_CAP);
 }
 
-// Reuse known operand tails; -1 means the caller has not counted them.
-function maxTail(result: number, a: number, b: number, ta = -1, tb = -1): number {
-  const magnitude = result < 0 ? -result : result;
-  const wall = gridWall(magnitude);
-  if (wall <= 1) {
-    return DECIMAL_CAP;
-  }
-  const left = ta >= 0 ? ta : tailOf(a, wall);
-  if (left >= wall) {
-    return DECIMAL_CAP;
-  }
-  const right = tb >= 0 ? tb : tailOf(b, wall);
-  if (right >= wall) {
-    return DECIMAL_CAP;
-  }
-  return left > right ? left : right;
+// Entry constructs BigNumber from each number's decimal spelling. Preserve those
+// exact decimals until the final conversion to a JavaScript number.
+const decimalPartsCache = new Map<number, [bigint, number]>();
+const DECIMAL_PARTS_CACHE_LIMIT = 256;
+
+function decimalParts(value: number): [bigint, number] {
+  const cached = decimalPartsCache.get(value);
+  if (cached) return cached;
+  const [coefficient, exponentText] = String(value).split('e');
+  const [whole, fraction = ''] = coefficient!.split('.');
+  const result: [bigint, number] = [BigInt(whole! + fraction), Number(exponentText ?? 0) - fraction.length];
+  // Bound memory when scripts generate many distinct values.
+  if (decimalPartsCache.size >= DECIMAL_PARTS_CACHE_LIMIT) decimalPartsCache.clear();
+  decimalPartsCache.set(value, result);
+  return result;
 }
 
-// Stop summing decimal tails once snap cannot use any more precision.
-function sumTail(result: number, a: number, b: number, ta = -1, tb = -1): number {
-  const magnitude = result < 0 ? -result : result;
-  const wall = gridWall(magnitude);
-  if (wall <= 1) {
-    return DECIMAL_CAP;
+function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'div'): number {
+  const result = op === 'add' ? a + b : op === 'sub' ? a - b : op === 'mul' ? a * b : a / b;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || (op === 'div' && b === 0)) return result;
+  // Exact integer calculations avoid decimal parsing and allocation in hot loops.
+  if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && Number.isSafeInteger(result)
+      && (op !== 'div' || Number.isInteger(result))) return result;
+  if ((op === 'mul' && (a === 0 || b === 0)) || (op === 'div' && a === 0)) return result;
+  const [left, leftExp] = decimalParts(a);
+  const [right, rightExp] = decimalParts(b);
+  if (op === 'mul') return Number(`${left * right}e${leftExp + rightExp}`);
+  if (op === 'div') {
+    // BigNumber uses 20 decimal places, rounding halfway away from zero.
+    const shift = leftExp - rightExp + MAX_DECIMALS;
+    const numerator = shift >= 0 ? left * 10n ** BigInt(shift) : left;
+    const denominator = shift < 0 ? right * 10n ** BigInt(-shift) : right;
+    let quotient = numerator / denominator;
+    const remainder = numerator % denominator;
+    const magnitude = (n: bigint) => n < 0n ? -n : n;
+    if (magnitude(remainder) * 2n >= magnitude(denominator)) {
+      quotient += (numerator < 0n) !== (denominator < 0n) ? -1n : 1n;
+    }
+    if (quotient === 0n && (a < 0) !== (b < 0)) return -0;
+    return Number(`${quotient}e-${MAX_DECIMALS}`);
   }
-  const left = ta >= 0 ? ta : tailOf(a, wall);
-  if (left >= wall) {
-    return DECIMAL_CAP;
-  }
-  const right = tb >= 0 ? tb : tailOf(b, wall);
-  if (right >= wall || left + right >= wall) {
-    return DECIMAL_CAP;
-  }
-  return left + right;
+  const exponent = Math.min(leftExp, rightExp);
+  const l = left * 10n ** BigInt(leftExp - exponent);
+  const r = right * 10n ** BigInt(rightExp - exponent);
+  return Number(`${op === 'add' ? l + r : l - r}e${exponent}`);
 }
 
-// Reuse compile-time decimal tails in the kernel; -1 requests runtime counting.
-export function addNumWith(a: number, b: number, ta: number, tb: number): number {
-  const r = a + b;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    return r;
-  }
-  return snap(r, maxTail(r, a, b, ta, tb));
-}
+export function addNum(a: number, b: number): number { return decimalArithmetic(a, b, 'add'); }
+export function subNum(a: number, b: number): number { return decimalArithmetic(a, b, 'sub'); }
+export function mulNum(a: number, b: number): number { return decimalArithmetic(a, b, 'mul'); }
+export function divNum(a: number, b: number): number { return decimalArithmetic(a, b, 'div'); }
 
-export function subNumWith(a: number, b: number, ta: number, tb: number): number {
-  const r = a - b;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    return r;
-  }
-  return snap(r, maxTail(r, a, b, ta, tb));
-}
-
-export function mulNumWith(a: number, b: number, ta: number, tb: number): number {
-  const r = a * b;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    return r;
-  }
-  return snap(r, sumTail(r, a, b, ta, tb));
-}
-
-// Leave room for decimal-table error when bounding the gap between neighboring doubles.
-const SPACING = Number.EPSILON / 4;
-
-// Snap sums and products to the operands' decimal grid to match BigNumber results.
-function snap(result: number, places: number): number {
-  if (places === 0 || places > MAX_DECIMALS || !isFinite(result)) {
-    return result;
-  }
-  // Skip formatting when the decimal grid is finer than the spacing between doubles.
-  if (Math.abs(result) * SPACING >= TENTHS[places]!) {
-    return result;
-  }
-  return Number(result.toFixed(places));
-}
-
-// Match Entry's decimal addition so 0.1 + 0.2 is 0.3.
-export function addNum(a: number, b: number): number {
-  const r = a + b;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    return r;
-  }
-  return snap(r, maxTail(r, a, b));
-}
-
-export function subNum(a: number, b: number): number {
-  const r = a - b;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    return r;
-  }
-  return snap(r, maxTail(r, a, b));
-}
-
-export function mulNum(a: number, b: number): number {
-  const r = a * b;
-  if (Number.isInteger(a) && Number.isInteger(b)) {
-    return r;
-  }
-  return snap(r, sumTail(r, a, b));
-}
-
-// BigNumber divides to 20 decimal places with half-up rounding before converting to a number.
-export function divNum(a: number, b: number): number {
-  const r = a / b;
-  if (r === 0 || !isFinite(r) || Math.abs(r) >= 1e-3) {
-    return r;
-  }
-  return Number(r.toFixed(MAX_DECIMALS));
-}
+// The kernel supplies cached decimal tails; exact decimal operations need only operands.
+export function addNumWith(a: number, b: number, _ta: number, _tb: number): number { return addNum(a, b); }
+export function subNumWith(a: number, b: number, _ta: number, _tb: number): number { return subNum(a, b); }
+export function mulNumWith(a: number, b: number, _ta: number, _tb: number): number { return mulNum(a, b); }
 
 // PLUS concatenates unless both raw operands are numbers.
 export function calcPlus(left: unknown, right: unknown): number | string {
@@ -354,10 +274,30 @@ export function clamp(value: number, min: number, max: number): number {
 // Entry's decimal modulo keeps the divisor's sign.
 export function mod(value: number, divisor: number): number {
   const r = ((value % divisor) + divisor) % divisor;
-  if (Number.isInteger(value) && Number.isInteger(divisor)) {
-    return r;
-  }
-  return snap(r, maxTail(r, value, divisor));
+  if (!Number.isFinite(value) || !Number.isFinite(divisor) || divisor <= 0) return r;
+  if (Number.isSafeInteger(value) && Number.isSafeInteger(divisor)
+      && Math.abs(divisor) <= Number.MAX_SAFE_INTEGER / 2) return r;
+  const [left, leftExp] = decimalParts(value);
+  const [right, rightExp] = decimalParts(divisor);
+  const exponent = Math.min(leftExp, rightExp);
+  const a = left * 10n ** BigInt(leftExp - exponent);
+  const b = right * 10n ** BigInt(rightExp - exponent);
+  // Entry uses mathjs BigNumber (64 significant digits) for positive divisors.
+  // Its chained mod/add/mod rounds the addition before the second modulo.
+  const round64 = (n: bigint): bigint => {
+    const negative = n < 0n;
+    const absolute = negative ? -n : n;
+    const extra = absolute.toString().length - 64;
+    if (extra <= 0) return n;
+    const scale = 10n ** BigInt(extra);
+    let quotient = absolute / scale;
+    if ((absolute % scale) * 2n >= scale) quotient += 1n;
+    return (negative ? -quotient : quotient) * scale;
+  };
+  let remainder = a % b;
+  if (remainder < 0n) remainder = round64(remainder + b);
+  const sum = round64(remainder + b);
+  return Number(`${sum % b}e${exponent}`);
 }
 
 // Keep leading-zero numeric text as text so names such as 007 survive.
@@ -398,7 +338,7 @@ export function hexToRgb(value: unknown): { r: number; g: number; b: number } {
 }
 
 export function rgbToHex(r: number, g: number, b: number): string {
-  return `#${(((1 << 24) + (r << 16) + (g << 8) + b) >>> 0).toString(16).slice(1)}`;
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 }
 
 export function hexColor(value: unknown): string {

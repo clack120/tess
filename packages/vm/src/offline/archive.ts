@@ -1,6 +1,44 @@
 // Entry's offline files are gzip-compressed (or plain) TAR archives.
 export interface ArchiveFile { name: string; data: Uint8Array }
 
+// Archive creation and runtime both accept a leading slash on Entry model paths.
+export function offlineModel(project: Record<string, unknown>, files: Map<string, Uint8Array>): { url: string; data: Uint8Array } | undefined {
+  const learning = project.learning as { type?: unknown; url?: unknown; isActive?: unknown } | undefined;
+  if ((learning?.type !== 'text' && learning?.type !== 'number' && learning?.type !== 'decisionTree' && learning?.type !== 'svm') || learning.isActive === false || typeof learning.url !== 'string') return;
+  const path = learning.url.replace(/^\/+|\/+$/g, '');
+  if (!/^learning\/models\/[\w/-]+$/.test(path) || path.split('/').includes('..')) return;
+  const name = `${path}/model.json`;
+  const data = files.get(name) ?? files.get(`uploads/${name}`);
+  return data ? { url: `https://playentry.org/uploads/${name}`, data } : undefined;
+}
+
+// A TensorFlow Layers model needs every weight shard referenced by its manifest.
+export function offlineImageModel(project: Record<string, unknown>, files: Map<string, Uint8Array>): Map<string, Uint8Array> | undefined {
+  const learning = project.learning as { type?: unknown; url?: unknown; isActive?: unknown } | undefined;
+  if ((learning?.type !== 'image' && learning?.type !== 'regression' && learning?.type !== 'logisticRegression') || learning.isActive === false || typeof learning.url !== 'string') return;
+  const path = learning.url.replace(/^\/+|\/+$/g, '');
+  if (!/^learning\/models\/[\w/-]+$/.test(path) || path.split('/').includes('..')) return;
+  const find = (name: string) => files.get(name) ?? files.get(`uploads/${name}`);
+  const data = find(`${path}/model.json`);
+  if (!data) return;
+  try {
+    const manifest = JSON.parse(new TextDecoder().decode(data)) as { weightsManifest?: Array<{ paths?: unknown }> };
+    if (!Array.isArray(manifest.weightsManifest)) return;
+    const result = new Map<string, Uint8Array>([[`https://playentry.org/uploads/${path}/model.json`, data]]);
+    for (const group of manifest.weightsManifest) {
+      if (!Array.isArray(group.paths)) return;
+      for (const entry of group.paths) {
+        if (typeof entry !== 'string' || !/^(?:\.\/)?[\w.-]+$/.test(entry) || entry.includes('..')) return;
+        const name = `${path}/${entry.replace(/^\.\//, '')}`;
+        const shard = find(name);
+        if (!shard) return;
+        result.set(`https://playentry.org/uploads/${name}`, shard);
+      }
+    }
+    return result;
+  } catch { return; }
+}
+
 const decoder = new TextDecoder();
 const BLOCK = 512;
 

@@ -16,6 +16,7 @@ import {
 import type { AssetFile, EntryProject, SourceMap } from '@entropy/compiler';
 import { playerPage } from './page.ts';
 import { DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH } from '../runtime/model.ts';
+import { withLocalLearning } from './learning-asset.ts';
 
 export const DEFAULT_PORT = 2014;
 
@@ -59,6 +60,9 @@ const PIXI_FILE = fileURLToPath(
 const DEXIE_FILE = fileURLToPath(
   new URL('../../node_modules/dexie/dist/modern/dexie.mjs', import.meta.url),
 );
+const KHAIII_DIR = fileURLToPath(new URL('../../node_modules/khaiii/dist/', import.meta.url));
+const TF_FILE = fileURLToPath(new URL('../../node_modules/@tensorflow/tfjs/dist/tf.min.js', import.meta.url));
+const SVM_FILE = fileURLToPath(new URL('../../node_modules/libsvm-js/dist/browser/asm/libsvm.js', import.meta.url));
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -66,6 +70,7 @@ const MIME: Record<string, string> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.css': 'text/css; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -110,7 +115,7 @@ function plainText(value: unknown): string {
 
 export async function serveVm(options: ServeOptions): Promise<RunningServer> {
   let routes = assetRoutes(options.assets, options.assetDirs);
-  let served = withServedAssets(options.project, routes.rewrites);
+  let served = withLocalLearning(withServedAssets(options.project, routes.rewrites), options.assets, '/');
   let projectJson = JSON.stringify(served);
   let sourceMapJson = JSON.stringify(options.sourceMap ?? {});
   const preactDir = findPreactDir();
@@ -195,6 +200,17 @@ export async function serveVm(options: ServeOptions): Promise<RunningServer> {
       return sendFile(response, DEXIE_FILE, MIME['.mjs']!);
     }
 
+    if (url === '/vm/tensorflow/tf.min.js') return sendFile(response, TF_FILE, MIME['.js']!);
+    if (url === '/vm/libsvm/libsvm.js') return sendFile(response, SVM_FILE, MIME['.js']!);
+
+    if (url.startsWith('/vm/khaiii/')) {
+      const file = path.join(KHAIII_DIR, url.slice('/vm/khaiii/'.length));
+      if (!inside(KHAIII_DIR, file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+        return send(response, 404, 'text/plain', 'not found');
+      }
+      return sendFile(response, file, MIME[path.extname(file)] ?? 'application/octet-stream');
+    }
+
     if (url.startsWith('/vm/')) {
       const relative = url.slice('/vm/'.length);
       const core = relative.startsWith('core/');
@@ -234,7 +250,7 @@ export async function serveVm(options: ServeOptions): Promise<RunningServer> {
     },
     update(next) {
       routes = assetRoutes(next.assets, options.assetDirs);
-      served = withServedAssets(next.project, routes.rewrites);
+      served = withLocalLearning(withServedAssets(next.project, routes.rewrites), next.assets, '/');
       projectJson = JSON.stringify(served);
       sourceMapJson = JSON.stringify(next.sourceMap ?? {});
       for (const listener of listeners) {

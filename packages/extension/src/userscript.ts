@@ -3,6 +3,9 @@ import { mountPlayer } from "./page/player.ts";
 import { readWork, writeWork, type StoredValue } from "./store-db.ts";
 import { clearAssetCache } from "../../vm/src/web/fetch-retry.ts";
 import { positionPlayerParent } from "./player-parent.ts";
+import { gunzipSync } from "fflate";
+
+(window as unknown as { __entropyGunzip: typeof gunzipSync }).__entropyGunzip = gunzipSync;
 
 declare const ENTROPY_PLAYER_CSS: string;
 

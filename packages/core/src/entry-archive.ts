@@ -5,6 +5,27 @@ export interface EntryArchiveAsset {
   optional?: true;
 }
 
+// TensorFlow's model manifest lists the binary files needed for inference.
+// Restrict shards to simple filenames adjacent to the validated model path.
+export function imageModelAssets(work: { learning?: unknown }, origin: string, manifest: unknown): EntryArchiveAsset[] {
+  const learning = work.learning as { type?: unknown; isActive?: unknown; url?: unknown } | undefined;
+  if ((learning?.type !== 'image' && learning?.type !== 'regression' && learning?.type !== 'logisticRegression') || learning.isActive === false || typeof learning.url !== 'string') return [];
+  const folder = learning.url.replace(/^\/+|\/+$/g, '');
+  if (!/^learning\/models\/[\w/-]+$/.test(folder) || folder.split('/').includes('..')) throw new Error('AI 이미지 모델 주소가 올바르지 않습니다.');
+  const groups = (manifest as { weightsManifest?: unknown } | null)?.weightsManifest;
+  if (!Array.isArray(groups)) throw new Error('AI 이미지 모델의 가중치 목록이 올바르지 않습니다.');
+  const names = new Set<string>();
+  for (const group of groups) {
+    if (!Array.isArray(group?.paths)) throw new Error('AI 이미지 모델의 가중치 목록이 올바르지 않습니다.');
+    for (const item of group.paths) {
+      if (typeof item !== 'string' || !/^(?:\.\/)?[\w.-]+$/.test(item) || item.includes('..')) throw new Error('AI 이미지 모델의 가중치 경로가 올바르지 않습니다.');
+      names.add(item.replace(/^\.\//, ''));
+      if (names.size > 1024) throw new Error('AI 이미지 모델의 가중치 파일이 너무 많습니다.');
+    }
+  }
+  return ['model.json', ...names].map(name => ({ name: `${folder}/${name}`, url: `${origin}/uploads/${folder}/${name}`, label: 'AI 이미지 학습 모델' }));
+}
+
 export function entryArchiveProject<T extends { objects: unknown[] }>(work: T, origin: string) {
   const assets = new Map<string, EntryArchiveAsset>();
   const path = (hash: string, kind: string, ext: string) => `temp/${hash.slice(0, 2)}/${hash.slice(2, 4)}/${kind}/${hash}.${ext}`;
@@ -32,6 +53,15 @@ export function entryArchiveProject<T extends { objects: unknown[] }>(work: T, o
   };
   const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
+  // Entry's server archive omits trained models. Include supported models in locally
+  // assembled archives so the offline player can use the same saved classifier.
+  const learning = record((work as { learning?: unknown }).learning);
+  if ((learning?.type === 'text' || learning?.type === 'number' || learning?.type === 'decisionTree' || learning?.type === 'svm') && learning.isActive !== false && typeof learning.url === 'string') {
+    const modelPath = learning.url.replace(/^\/+|\/+$/g, '');
+    if (/^learning\/models\/[\w/-]+$/.test(modelPath) && !modelPath.split('/').includes('..')) {
+      add(`${modelPath}/model.json`, `${origin}/uploads/${modelPath}/model.json`, `AI ${learning.type === 'text' ? '텍스트' : learning.type === 'number' ? '숫자' : learning.type === 'svm' ? 'SVM' : '결정 트리'} 학습 모델`);
+    }
+  }
   const objects = work.objects.map(value => {
     const object = record(value);
     const sprite = record(object?.sprite);

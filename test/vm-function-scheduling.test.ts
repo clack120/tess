@@ -92,12 +92,13 @@ test('empty functions stay outside the kernel while their synchronous callees ca
   assert.ok([...vm.kernelPlan!.rejected.values()].includes('empty function body yields'));
 });
 
-test('stopping a suspended empty function cancels its continuation and restart uses fresh frames', () => {
+test('stopping a suspended empty function completes its value and restart uses fresh frames', async () => {
   const vm = machine('empty_value');
   vm.tick(undefined, false);
   assert.deepEqual(values(vm), ['1', 0, 0]);
-  vm.stop();
-  vm.flushFunctionCalls();
+  const stopped = vm.stop();
+  for (let i = 0; i < 10 && vm.state === 'stopping'; i++) { vm.flushFunctionCalls(); await Promise.resolve(); }
+  await stopped;
   assert.deepEqual(values(vm), [0, 0, 0]);
   vm.start(); vm.tick(); vm.tick();
   assert.deepEqual(values(vm), ['3', '3', '1']);
@@ -144,7 +145,8 @@ end`);
   for (const liveEditing of [false, true]) {
     const vm = new Vm({ renderer: null, audio: null, liveEditing });
     vm.load(compiled.project as never); vm.start(); vm.tick();
-    assert.equal(vm.variables.find(v => v.name === 'calls')!.value, '3');
+    assert.deepEqual(vm.errors[0]!.snapshot!.variables.find(v => v.name === 'calls')!.values[0],
+      { type: 'string', value: '3', length: 1, truncated: false });
     assert.equal(vm.variables.find(v => v.name === 'out')!.value, 0);
     assert.equal(vm.errors.length, 1);
     assert.equal(vm.errors[0]!.blockType, 'char_at');

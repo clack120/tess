@@ -262,6 +262,8 @@ export class PixiRenderer implements Renderer {
   renderCount = 0;
   readonly app = new Application();
   readonly world = new Container();
+  private videoSprite: Sprite | null = null;
+  private videoElement: HTMLVideoElement | null = null;
   private readonly sceneLayers = new Map<string, Container>();
   private readonly sceneTargets = new Map<string, Target[]>();
   private readonly views = new Map<Entity, EntityView>();
@@ -427,6 +429,27 @@ export class PixiRenderer implements Renderer {
       this.app.renderer.resize(stage.worldWidth, stage.worldHeight);
       this.redraw = true;
     }
+  }
+
+  // Entry puts webcam output behind the object container, mirrored by default.
+  setVideo(video: HTMLVideoElement | null, horizontal: boolean, vertical: boolean, transparency: number): void {
+    if (video !== this.videoElement) {
+      if (this.videoSprite) { this.world.removeChild(this.videoSprite); this.videoSprite.destroy(); this.videoSprite = null; }
+      this.videoElement = video;
+      if (video) {
+        this.videoSprite = new Sprite(Texture.from(video));
+        this.videoSprite.anchor.set(0.5);
+        this.world.addChildAt(this.videoSprite, 0);
+      }
+    }
+    if (this.videoSprite) {
+      this.videoSprite.width = stage.width;
+      this.videoSprite.height = stage.height;
+      this.videoSprite.scale.x = Math.abs(this.videoSprite.scale.x) * (horizontal ? -1 : 1);
+      this.videoSprite.scale.y = Math.abs(this.videoSprite.scale.y) * (vertical ? -1 : 1);
+      this.videoSprite.alpha = (100 - transparency) / 100;
+    }
+    this.redraw = true;
   }
 
   layout(width: number, height: number): { width: number; height: number } | null {
@@ -1215,6 +1238,7 @@ export class PixiRenderer implements Renderer {
     if (!this.ready) {
       return;
     }
+    if (this.videoSprite) { this.videoSprite.texture.source.update(); this.redraw = true; }
     for (const [entity, view] of this.views) {
       if (entity.dirty) {
         // Filter uniforms can change without a Pixi geometry/transform queue.
@@ -1687,7 +1711,7 @@ export class PixiRenderer implements Renderer {
         continue;
       }
       const pieces =
-        state.path.length >= 4
+        state.path.length >= 4 && (which === 'brush' || state.fill)
           ? [
               ...state.strokes,
               {

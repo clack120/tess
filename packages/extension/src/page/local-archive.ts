@@ -1,4 +1,4 @@
-import { entryArchiveProject } from '@entropy/core/entry-archive';
+import { entryArchiveProject, imageModelAssets } from '@entropy/core/entry-archive';
 import { fetchAsset, beginAssetBulk, endAssetBulk } from '../../../vm/src/web/fetch-retry.ts';
 import type { EntryWork } from './entry-project.ts';
 import { localArchiveWorkerSource } from './local-archive-worker.ts';
@@ -7,10 +7,23 @@ export function localArchiveProject(work: EntryWork) {
   return entryArchiveProject(work, location.origin);
 }
 
-export function createLocalArchive(work: EntryWork, signal: AbortSignal,
+export async function createLocalArchive(work: EntryWork, signal: AbortSignal,
   progress: (done: number, total: number) => void = () => {}): Promise<Blob> {
   signal.throwIfAborted();
   const { project, assets } = localArchiveProject(work);
+  const preload = new Map<string, Blob>();
+  const learning = work.learning;
+  if ((learning?.type === 'image' || learning?.type === 'regression' || learning?.type === 'logisticRegression') && learning.isActive !== false && typeof learning.url === 'string') {
+    const folder = learning.url.replace(/^\/+|\/+$/g, '');
+    if (!/^learning\/models\/[\w/-]+$/.test(folder) || folder.split('/').includes('..')) throw new Error('AI 이미지 모델 주소가 올바르지 않습니다.');
+    const name = `${folder}/model.json`;
+    const blob = await (await fetchAsset(`${location.origin}/uploads/${name}`, signal)).blob();
+    if (blob.size > 16 * 1024 * 1024) throw new Error('AI 이미지 모델 파일이 너무 큽니다.');
+    let manifest: unknown;
+    try { manifest = JSON.parse(await blob.text()); } catch { throw new Error('AI 이미지 모델 파일이 올바르지 않습니다.'); }
+    assets.push(...imageModelAssets({ learning }, location.origin, manifest));
+    preload.set(name, blob);
+  }
   const url = URL.createObjectURL(new Blob([localArchiveWorkerSource()], { type: 'text/javascript' }));
   let worker: Worker;
   try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
@@ -38,6 +51,8 @@ export function createLocalArchive(work: EntryWork, signal: AbortSignal,
       else if (data.type === 'asset') {
         const asset = assets[data.id];
         if (!asset) { finish(new Error('저장할 파일을 찾지 못했습니다.')); return; }
+        const saved = preload.get(asset.name);
+        if (saved) { worker.postMessage({ type: 'asset', id: data.id, blob: saved }); return; }
         void fetchAsset(asset.url, controller.signal).then(response => response.blob()).then(blob => {
           if (!finished) worker.postMessage({ type: 'asset', id: data.id, blob });
         }).catch(error => {

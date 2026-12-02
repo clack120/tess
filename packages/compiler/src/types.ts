@@ -169,6 +169,7 @@ export interface EntryProject {
   name: string;
   isPracticalCourse: boolean;
   description?: string;
+  learning?: Record<string, unknown>;
 }
 
 export type CompileDiagnostic = Diagnostic;

@@ -23,9 +23,12 @@ function setup(t: any, phase: 'init' | 'compile' | 'save' | 'assets') {
     navigator: { userAgent: '', maxTouchPoints: 0 }, AbortController, PixiRenderer: Renderer, setAssetCache() {}, beginAssetBulk() {}, endAssetBulk() {},
     WebAudioEngine: class { retain() {} unlock() {} async preload() {} close() { calls.closed++; } }, EntryTtsEngine: class {}, EntryTranslator: class {},
     EntryExpansionReader: class {},
+    loadTextAnalyzer: async () => { throw new Error('not used by this test'); },
     BrowserSpeechInput: class { close() {} },
+    BrowserVideoInput: class { close() {} },
+    RegressionLearning: class { dispose() {} },
     Vm: class { targets = []; currentSceneId = ''; save = { host: null, async load() { if (phase === 'save') await blocked; } };
-      async loadAsync() { if (phase === 'compile') await blocked; } setStartScene() {} stop() { calls.stopped++; } },
+      async loadAsync() { if (phase === 'compile') await blocked; } setStartScene() {} stop() { calls.stopped++; } forceStop() { calls.stopped++; } },
   });
   const source = stripTypes(fs.readFileSync(new URL('../packages/vm/src/web/boot.ts', import.meta.url), 'utf8'))
     .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');

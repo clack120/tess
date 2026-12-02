@@ -118,7 +118,7 @@ end`, { speech: { speak: () => reading, stop() {} } });
   assert.deepEqual(vm.errors, []);
 });
 
-test('stop discards pending value calls without running their callers', () => {
+test('stop finishes pending value calls without running their callers', async () => {
   const vm = machine(`
 var out = 0
 function f():
@@ -130,8 +130,10 @@ object "o":
     out = f()
   end
 end`);
-  vm.stop();
-  vm.pause(); vm.flushFunctionCalls();
+  const stopped = vm.stop();
+  vm.pause();
+  for (let i = 0; i < 10 && vm.state === 'stopping'; i++) { vm.flushFunctionCalls(); await Promise.resolve(); }
+  await stopped;
   assert.equal(value(vm, 'out'), 0);
   assert.equal(vm.state, 'stop');
 });

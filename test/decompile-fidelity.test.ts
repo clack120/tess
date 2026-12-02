@@ -57,9 +57,11 @@ object "actor":
 end`);
   const vm = new Vm({ renderer: null, audio: null });
   vm.load(project as never);
+  let visibleBeforeStop = false;
+  vm.onError = () => { visibleBeforeStop = vm.variables.find(variable => variable.name === 'readings')!.visible; };
   vm.start();
   for (let i = 0; i < 3 && vm.errors.length === 0; i++) vm.tick();
-  assert.equal(vm.variables.find(variable => variable.name === 'readings')!.visible, true);
+  assert.equal(visibleBeforeStop, true);
   assert.equal(vm.variables.find(variable => variable.name === 'points')!.value, 7);
   assert.equal(vm.errors[0]?.code, 'missing_variable');
   assert.equal(vm.errors[0]?.blockType, 'set_variable');
@@ -76,6 +78,19 @@ test('unrecognized math menu values keep the stored field and Entry fallback thr
     const before = run(project);
     assert.equal(before.result, 1);
     assert.deepEqual(run(rebuilt), before);
+  }
+});
+
+test('unknown string case choices keep Entry no-op behavior through ETP', () => {
+  for (const mode of [null, 'invalid', false, -3]) {
+    const project = compile('var result = ""\nobject "o":\n when start do\n result = uppercase("AbC")\n end\nend');
+    const script = JSON.parse(project.objects[0]!.script);
+    script[0][1].params[1].params[3] = mode;
+    project.objects[0]!.script = JSON.stringify(script);
+    const rebuilt = roundtrip(project);
+    assert.equal(JSON.parse(rebuilt.objects[0]!.script)[0][1].params[1].params[3], mode);
+    assert.equal(run(project).result, 'AbC');
+    assert.equal(run(rebuilt).result, 'AbC');
   }
 });
 
@@ -424,9 +439,11 @@ test('unknown dropdown values cannot resolve through Object.prototype', () => {
     script[0][1].params[0].params[2] = field;
     project.objects[0]!.script = JSON.stringify(script);
     const result = decompileProject(project, [], { inline: true });
-    assert.ok(result.diagnostics.some(item => item.code === 'D1001'));
+    assert.deepEqual(result.diagnostics, []);
     assert.deepEqual(compileProject(result.source).errors, []);
-    assert.doesNotThrow(() => compareEntryProjects(project, roundtrip(compile(result.source))));
+    const rebuilt = compile(result.source);
+    assert.equal(JSON.parse(rebuilt.objects[0]!.script)[0][1].params[0].params[2], field);
+    assert.doesNotThrow(() => compareEntryProjects(project, roundtrip(rebuilt)));
   }
 });
 

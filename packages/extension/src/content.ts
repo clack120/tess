@@ -45,6 +45,7 @@ function inject(): void {
   const script = document.createElement('script');
   script.type = 'module';
   script.src = api.runtime.getURL('page/main.js');
+  script.dataset.entropyKhaiiiRoot = api.runtime.getURL('vendor/entropy/khaiii/');
   script.onload = () => window.postMessage({ __entropy: 'scan', cache, clear: cacheClear }, location.origin);
   // Report a missing runner instead of leaving an unexplained empty player.
   script.onerror = () => {

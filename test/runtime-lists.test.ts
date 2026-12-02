@@ -135,6 +135,16 @@ test('only list membership treats an unknown list as absent', () => {
   ]) assert.throws(run, RuntimeBlockError);
 });
 
+test('list membership stops on null or undefined items as in Entry', () => {
+  for (const value of [null, undefined]) {
+    const vm = listVm([value]);
+    assert.throws(() => vm.ops.listIncludes(entity, 0, String(value)), TypeError);
+  }
+  const vm = listVm([0, false]);
+  assert.equal(vm.ops.listIncludes(entity, 0, '0'), true);
+  assert.equal(vm.ops.listIncludes(entity, 0, 'false'), true);
+});
+
 test('list insertion evaluates data before its index, including across a yielded frame', () => {
   for (const wait of ['', 'wait 0']) for (const kernel of [false, true]) {
     const compiled = compileProject(`var order = ""
@@ -167,7 +177,7 @@ end`);
   }
 });
 
-test('failed insertion inputs retain the correct evaluation order and error context', () => {
+test('failed insertion inputs retain the correct evaluation order and error context', async () => {
   for (const failure of ['data', 'index']) for (const kernel of [false, true]) {
     const compiled = compileProject(`var calls = 0
 var after = 0
@@ -187,7 +197,9 @@ object "actor":
 end`);
     assert.deepEqual(compiled.errors, []);
     const vm = new Vm({ renderer: null, audio: null, kernel });
-    vm.load(compiled.project as never); vm.onError = () => vm.stop(); vm.start(); vm.tick();
+    let stopped: void | Promise<void>;
+    vm.load(compiled.project as never); vm.onError = () => { stopped = vm.stop(); }; vm.start(); vm.tick();
+    await stopped!;
     assert.equal(vm.errors.length, 1);
     assert.equal(vm.errors[0]!.blockType, failure === 'data' ? 'char_at' : 'insert_value_to_list');
     assert.deepEqual(vm.errors[0]!.inputs!.index, failure === 'data' ? { type: 'number', value: 4 }

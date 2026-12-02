@@ -32,6 +32,8 @@ test('editor loader waits for the document root and sends settings only after th
   assert.equal(s.runner(), null);
   s.w.document.append(s.w.document.createElement('html')); await s.settle();
   assert.ok(s.runner()); assert.equal(s.messages.length, 0);
+  const analyzerHost = s.w.document.querySelector('script[src="/extension/page/native-cache.js"]');
+  assert.equal(analyzerHost?.dataset.entropyKhaiiiRoot, '/extension/vendor/entropy/khaiii/');
   assert.equal(s.w.document.documentElement.dataset.entropyEditorLoader, 'loading');
   s.runner().dispatchEvent(new s.w.Event('load'));
   assert.equal(s.w.document.documentElement.dataset.entropyEditorLoader, 'ready');

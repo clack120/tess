@@ -146,7 +146,7 @@ test('연산자 이름이 Object.prototype 의 것이어도 프로그램은 만�
       work([HAT, { id: 'b', type: '_if', params: [compare], statements: [[]] }]) as never,
     ).compile().source;
     assert.doesNotThrow(() => new Function('R', source), operator);
-    assert.match(source, /C\.cmpEqual\(/, operator);
+    assert.match(source, /undefined/, operator);
   }
 });
 

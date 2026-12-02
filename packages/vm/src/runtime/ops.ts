@@ -85,7 +85,7 @@ function languageCode(value: string): string {
 }
 
 // Yield across frames; an optional fallback handles rejected or empty answers.
-function* settle<T>(answer: Promise<T>, fallback?: T): Generator<number, T> {
+function* settleRaw<T>(answer: Promise<T>, fallback?: T): Generator<number, T> {
   let value: T | undefined;
   let failure: unknown;
   let failed = false;
@@ -123,13 +123,17 @@ function ensureBrush(entity: Entity, which: 'brush' | 'paint'): BrushState {
   if (!state) {
     state = newBrush();
     state.stop = true;
+    state.fill = which === 'paint';
     entity[which] = state;
   }
   return state;
 }
 
 export function createOps(vm: Vm) {
-  let activeQuestion: object | null = null;
+  function* settle<T>(answer: Promise<T>, fallback?: T): Generator<number, T> {
+    return yield* settleRaw(vm.trackExecutorPromise(answer), fallback);
+  }
+  let activeQuestion: { entity: Entity } | null = null;
   // Entry opens the microphone before every audio block and fails with its microphone message.
   function* openMicrophone(blockType: string): Generator<number, void> {
     const input = vm.speechInput;
@@ -242,7 +246,7 @@ export function createOps(vm: Vm) {
     if (!state) {
       return;
     }
-    if (state.path.length >= 4) {
+    if (state.path.length >= 4 && (which === 'brush' || state.fill)) {
       state.strokes.push({
         color: state.color,
         thickness: state.thickness,
@@ -298,7 +302,7 @@ export function createOps(vm: Vm) {
     locateTo(entity: Entity, targetId: string): void {
       const point = ops.pointOf(targetId);
       if (!point) {
-        return;
+        throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'locate', { target: targetId }, 'missing_object');
       }
       entity.setX(Number(point.x));
       entity.setY(Number(point.y));
@@ -353,7 +357,7 @@ export function createOps(vm: Vm) {
       const frames = Math.floor(seconds * vm.frameRate);
       const point = ops.pointOf(targetId);
       if (!point) {
-        return;
+        throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'locate_object_time', { target: targetId }, 'missing_object');
       }
       if (frames === 0) {
         entity.setX(Number(point.x));
@@ -427,7 +431,7 @@ export function createOps(vm: Vm) {
       }
       const point = ops.pointOf(targetId);
       if (!point) {
-        return;
+        throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'see_angle_object', { target: targetId }, 'missing_object');
       }
       const deltaX = point.x - entity.x;
       const deltaY = point.y - entity.y;
@@ -534,7 +538,9 @@ export function createOps(vm: Vm) {
     },
 
     nextPicture(entity: Entity, direction: string): void {
-      const current = entity.picture?.id ?? '';
+      // Entry reads sprite.picture.id before asking for the next picture.
+      if (!entity.picture) throw new TypeError('현재 모양이 없습니다');
+      const current = entity.picture.id;
       const picture =
         direction === 'prev'
           ? entity.target.getPrevPicture(current)
@@ -661,14 +667,18 @@ export function createOps(vm: Vm) {
     },
 
     restart(): void {
-      vm.stop();
-      vm.start();
+      const pending = vm.stop();
+      const epoch = vm.stopEpoch;
+      if (pending) void pending.then(() => { if (vm.stopEpoch === epoch) vm.start(); });
+      else vm.start();
     },
 
     // Stop-project also resets the player, unlike stop-all-scripts.
     stopRun(): void {
-      vm.stop();
-      vm.reset();
+      const pending = vm.stop();
+      const epoch = vm.stopEpoch;
+      if (pending) void pending.then(() => { if (vm.stopEpoch === epoch) vm.reset(); });
+      else vm.reset();
     },
 
     createClone(entity: Entity, targetId: string): void {
@@ -677,9 +687,10 @@ export function createOps(vm: Vm) {
         return;
       }
       const target = targetFor(targetId);
-      if (target) {
-        vm.addClone(target, target.entity);
+      if (!target) {
+        throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'create_clone', { target: targetId }, 'missing_object');
       }
+      vm.addClone(target, target.entity);
     },
 
     removeAllClones(entity: Entity): void {
@@ -701,26 +712,30 @@ export function createOps(vm: Vm) {
     *castMessageWait(id: string) {
       checkMessage(id, 'message_cast_wait');
       const started = vm.fireEvent('when_message_cast', id);
-      while (started.some((thread) => !thread.done)) {
+      // Entry returns the waiting scope once, even when there are no receivers.
+      do {
         yield 0;
-      }
+      } while (started.some((thread) => !thread.done));
     },
 
-    startScene(id: string): void {
+    startScene(id: string): boolean {
       // Entry ends the calling script without firing scene-start for a deleted scene.
-      if (!vm.scenes.some(scene => scene.id === id)) return;
+      if (!vm.scenes.some(scene => scene.id === id)) return false;
       vm.selectScene(id);
       vm.fireEvent('when_scene_start');
+      return true;
     },
 
-    startNeighborScene(operator: string): void {
+    startNeighborScene(operator: string): boolean {
       const index = vm.scenes.findIndex((scene) => scene.id === vm.currentSceneId);
       const next = operator === 'next' ? index + 1 : index - 1;
       const scene = vm.scenes[next];
       if (scene) {
         vm.selectScene(scene.id);
         vm.fireEvent('when_scene_start');
+        return true;
       }
+      return false;
     },
 
     entityOf(id: string): Entity | null {
@@ -733,6 +748,13 @@ export function createOps(vm: Vm) {
 
     setVariable(entity: Entity, index: number, value: unknown): void {
       requireVariable(entity, index, 'set_variable').setValue(value as string | number);
+    },
+
+    setLocalVariable(locals: Record<string, unknown>, id: string, value: unknown): void {
+      if (!Object.hasOwn(locals, id)) {
+        throw new RuntimeBlockError('함수 지역변수를 찾을 수 없습니다', 'set_func_variable', { variable: id, value }, 'missing_variable');
+      }
+      locals[id] = value;
     },
 
     // Add numeric values and concatenate other values, matching Entry.
@@ -799,7 +821,9 @@ export function createOps(vm: Vm) {
         return false;
       }
       for (const item of list.array) {
-        if (String(item.data) === data) {
+        // Entry calls the item's own toString; null and undefined stop the
+        // script instead of becoming the literal strings "null"/"undefined".
+        if (item.data.toString() === data) {
           return true;
         }
       }
@@ -846,13 +870,24 @@ export function createOps(vm: Vm) {
       list.touchItem(at - 1);
     },
 
-    *askAndWait(entity: Entity, message: unknown) {
-      if (message === undefined || message === '') {
-        throw new RuntimeBlockError('질문 내용이 비어 있습니다', 'ask_and_wait', { message }, 'empty_question');
+    *askAndWait(entity: Entity, getMessage: () => Generator<any, unknown, any>) {
+      const readMessage = function* () {
+        const message = yield* getMessage();
+        if (message === undefined || message === '') {
+          throw new RuntimeBlockError('질문 내용이 비어 있습니다', 'ask_and_wait', { message }, 'empty_question');
+        }
+        return message;
+      };
+      let message = yield* readMessage();
+      // Entry keeps the existing input open for concurrent asks from the same
+      // entity. The later script can show its question after that input closes.
+      while (activeQuestion?.entity === entity) {
+        yield 0;
+        message = yield* readMessage();
       }
       ops.dialog(entity, message, 'ask');
       const dialog = entity.dialog;
-      const request = {};
+      const request = { entity };
       activeQuestion = request;
       vm.question = String(message);
       vm.pendingAnswer = null;
@@ -860,8 +895,9 @@ export function createOps(vm: Vm) {
         vm.renderer?.showQuestion?.(String(message));
         while (activeQuestion === request && vm.pendingAnswer === null) {
           yield 0;
+          yield* readMessage();
         }
-        if (activeQuestion === request) vm.answer = vm.pendingAnswer!;
+        if (activeQuestion === request) vm.answer = vm.pendingAnswer! || 0;
       } finally {
         // Closing a replaced generator must not dismiss a newer question or
         // consume its answer, even when both questions have identical text.
@@ -878,6 +914,137 @@ export function createOps(vm: Vm) {
     answer(): string | number {
       return vm.answer;
     },
+
+    *predictText(text: unknown) {
+      if (!vm.textLearning) throw new Error('AI 학습 모델이 없거나 형태소 분석기를 사용할 수 없습니다.');
+      yield* settle(vm.textLearning.predict(String(text ?? '')));
+    },
+
+    *imageInput() {
+      const host = vm.imageLearning;
+      if (!host?.openInput) throw new Error('AI 이미지 입력 창을 사용할 수 없습니다.');
+      const controller = new AbortController();
+      try {
+        // Entry's image dialog block polls a flag rather than returning a Promise.
+        yield* settleRaw(host.openInput(controller.signal));
+      } finally {
+        controller.abort();
+      }
+    },
+
+    learningClass(): string | number {
+      if (vm.learningType === 'image') {
+        if (!vm.imageLearning) throw new Error('AI 이미지 모델과 카메라 호스트를 사용할 수 없습니다.');
+        return vm.imageLearning.getResult().className;
+      }
+      return vm.textLearning?.getResult().className ?? '';
+    },
+    learningIsGroup(group: number): boolean {
+      if (vm.learningType === 'image') {
+        if (!vm.imageLearning) throw new Error('AI 이미지 모델과 카메라 호스트를 사용할 수 없습니다.');
+        return vm.imageLearning.getResult().className === vm.imageLearning.labels[group];
+      }
+      return !!vm.textLearning && vm.textLearning.getResult().className === vm.textLearning.labels[group];
+    },
+    learningProbability(group: number): number {
+      if (vm.learningType === 'image') {
+        if (!vm.imageLearning) throw new Error('AI 이미지 모델과 카메라 호스트를 사용할 수 없습니다.');
+        return vm.imageLearning.getResult(group).probability;
+      }
+      return vm.textLearning?.getResult(group).probability ?? 0;
+    },
+
+    imageCamera(mode: unknown): void {
+      if (!vm.imageLearning) throw new Error('AI 이미지 모델과 카메라 호스트를 사용할 수 없습니다.');
+      if (mode === 'start') vm.imageLearning.start();
+      else vm.imageLearning.stop();
+    },
+
+    *videoScreen(mode: unknown) {
+      if (!vm.videoInput) throw new Error('카메라 호스트를 사용할 수 없습니다.');
+      if (vm.videoInput.initialize) yield* settle(vm.videoInput.initialize());
+      // Entry waits for initialization, but cameraOnOff does not await the
+      // asynchronous request for a video stream.
+      if (mode === 'on') { vm.videoInput.show?.(); void vm.videoInput.open().catch(error => console.warn('[entropy] 카메라를 열지 못했습니다:', error)); }
+      else vm.videoInput.close();
+    },
+
+    *videoFlip(axis: unknown) {
+      if (!vm.videoInput) throw new Error('카메라 호스트를 사용할 수 없습니다.');
+      if (vm.videoInput.initialize) yield* settle(vm.videoInput.initialize());
+      vm.videoInput.flip?.(axis);
+    },
+
+    *videoOpacity(value: number) {
+      if (!vm.videoInput) throw new Error('카메라 호스트를 사용할 수 없습니다.');
+      if (vm.videoInput.initialize) yield* settle(vm.videoInput.initialize());
+      vm.videoInput.opacity?.(Math.min(100, Math.max(0, value)));
+    },
+
+    *numberPrediction(data: number[], kind: 'class' | 'group' | 'parameter', group?: unknown, option?: unknown) {
+      const learning = vm.numberLearning;
+      if (!learning) throw new Error('숫자 AI 학습 모델이 없습니다.');
+      yield* settle(learning.predict(data));
+      // Entry reads the shared result after its asynchronous predict returns.
+      const result = learning.result!;
+      if (kind === 'class') return result[0]!.className;
+      if (kind === 'group') return result[0]!.className === group;
+      const entry = result.find(item => item.className === group);
+      return (entry as unknown as Record<string, unknown> | undefined)?.[String(option)] || 0;
+    },
+
+    // Entry exposes isTrained only on its number and cluster modules.
+    learningTrained() {
+      if (!vm.learningActive || !vm.learningHasModelPath) return undefined;
+      if (vm.learningType === 'cluster') return vm.clusterLearning?.isTrained();
+      if (vm.learningType === 'number') return vm.numberLearning?.isTrained();
+      return undefined;
+    },
+    clusterCount() { return vm.clusterLearning ? vm.clusterLearning.count() : 0; },
+    clusterCentroid(index: number, attr: unknown) { return vm.clusterLearning?.centroid(index, attr) ?? NaN; },
+    *clusterPredict(values: number[]) {
+      if (!vm.clusterLearning) throw new Error('AI 군집 모델을 사용할 수 없습니다.');
+      return yield* settle(Promise.resolve(vm.clusterLearning.predict(values)));
+    },
+    clusterOption(name: string, value: unknown) { vm.clusterLearning?.setOption(name, value); },
+    *clusterTrain() {
+      // Entry computes cluster training synchronously inside an async block.
+      // The next block waits for that block's promise, including on failure.
+      yield* settle(new Promise<void>((resolve) => { vm.clusterLearning?.train(vm.tables); resolve(); }));
+    },
+    *numberOption(neighbors: number) {
+      vm.numberLearning?.setNeighbors(neighbors);
+      yield* settle(Promise.resolve());
+    },
+    *numberTrain() {
+      yield* settle(new Promise<void>((resolve) => { vm.numberLearning?.train(vm.tables); resolve(); }));
+    },
+
+    *decisionTreePredict(values: number[], expected?: unknown) {
+      if (vm.logisticLearning) {
+        const predictions = yield* settle(vm.logisticLearning.predict(values));
+        const first = predictions.sort((a, b) => b.probability - a.probability)[0];
+        if (expected === undefined) return first!.className;
+        return !!first && !!first.probability && first.className === String(expected);
+      }
+      const learning = vm.decisionTreeLearning ?? vm.svmLearning;
+      if (!learning) throw new Error('AI 분류 모델을 사용할 수 없습니다.');
+      const result = yield* settle(learning.predict(values));
+      return expected === undefined ? result : result === String(expected);
+    },
+    decisionTreeInfo(field: unknown) { return (vm.decisionTreeLearning ?? vm.svmLearning ?? vm.logisticLearning)?.result?.[String(field)]; },
+
+    *logisticProbability(values: number[], expected: unknown) {
+      if (!vm.logisticLearning) throw new Error('AI 로지스틱 회귀 모델을 사용할 수 없습니다.');
+      const predictions = yield* settle(vm.logisticLearning.predict(values));
+      return predictions.find(item => item.className === String(expected))?.probability || 0;
+    },
+
+    *regressionPrediction(data: number[]) {
+      if (!vm.regressionLearning) throw new Error('AI 회귀 모델을 사용할 수 없습니다.');
+      return yield* settle(vm.regressionLearning.predict(data));
+    },
+    regressionAccuracy() { return vm.regressionLearning?.accuracy; },
 
     // Entry's speech recognition blocks (`AI_UTILIZE_BLOCK.audio`).
     *checkMicrophone(): Generator<number, boolean> {
@@ -987,6 +1154,10 @@ export function createOps(vm: Vm) {
       while (playing) yield 0;
     },
 
+    hasSound(entity: Entity, id: string): boolean {
+      return !!entity.target.getSound(id);
+    },
+
     playSound(entity: Entity, id: string, startSeconds = 0, durationSeconds?: number): void {
       const sound = entity.target.getSound(id);
       if (sound) {
@@ -1009,13 +1180,14 @@ export function createOps(vm: Vm) {
       vm.audio?.play(sound, entity.id, from, to - from);
     },
 
-    *playSoundWait(entity: Entity, id: string, startSeconds = 0, durationSeconds?: number) {
+    *playSoundWait(entity: Entity, id: string, readSeconds?: () => Generator<unknown, number, unknown>) {
       const sound = entity.target.getSound(id);
       if (!sound) {
         yield 0;
         return;
       }
-      const stop = vm.audio?.play(sound, entity.id, startSeconds * 1000);
+      const stop = vm.audio?.play(sound, entity.id, 0);
+      const durationSeconds = readSeconds ? yield* readSeconds() : undefined;
       const speed = vm.audio?.getSpeed() ?? 1;
       const ms = durationSeconds !== undefined
         ? durationSeconds * 1000
@@ -1048,27 +1220,35 @@ export function createOps(vm: Vm) {
     },
 
     changeVolume(value: number): void {
-      vm.audio?.setVolume(cast.clamp((vm.audio?.getVolume() ?? 1) + value / 100, 0, 1));
+      const volume = cast.clamp((vm.audio?.getVolume() ?? vm.soundVolume) + value / 100, 0, 1);
+      vm.soundVolume = volume;
+      vm.audio?.setVolume(volume);
     },
 
     setVolume(value: number): void {
-      vm.audio?.setVolume(cast.clamp(value / 100, 0, 1));
+      const volume = cast.clamp(value / 100, 0, 1);
+      vm.soundVolume = volume;
+      vm.audio?.setVolume(volume);
     },
 
     volume(): number {
-      return (vm.audio?.getVolume() ?? 1) * 100;
+      return (vm.audio?.getVolume() ?? vm.soundVolume) * 100;
     },
 
     changeSpeed(value: number): void {
-      vm.audio?.setSpeed(cast.clamp((vm.audio?.getSpeed() ?? 1) + value, 0.5, 2));
+      const speed = cast.clamp((vm.audio?.getSpeed() ?? vm.soundSpeed) + value, 0.5, 2);
+      vm.soundSpeed = speed;
+      vm.audio?.setSpeed(speed);
     },
 
     setSpeed(value: number): void {
-      vm.audio?.setSpeed(cast.clamp(value, 0.5, 2));
+      const speed = cast.clamp(value, 0.5, 2);
+      vm.soundSpeed = speed;
+      vm.audio?.setSpeed(speed);
     },
 
     speed(): number {
-      return vm.audio?.getSpeed() ?? 1;
+      return vm.audio?.getSpeed() ?? vm.soundSpeed;
     },
 
     stopSounds(entity: Entity, target: string): void {
@@ -1078,9 +1258,9 @@ export function createOps(vm: Vm) {
       }
       if (target === 'other_objects') {
         vm.audio?.stopExcept(entity.id);
-      } else {
+      } else if (target === 'all') {
         vm.audio?.stopAll();
-      }
+      } else return;
       // TTS is a global sound instance, so every stop target except thisOnly reaches it.
       vm.speech?.stop();
     },
@@ -1124,6 +1304,7 @@ export function createOps(vm: Vm) {
         entity.paint = newBrush();
       }
       startStroke(entity, 'paint');
+      entity.paint.fill = true;
     },
 
     stopFill(entity: Entity): void {
@@ -1131,6 +1312,7 @@ export function createOps(vm: Vm) {
         entity.paint.stop = true;
         startStroke(entity, 'paint');
         entity.paint.path = [];
+        entity.paint.fill = false;
       }
     },
 
@@ -1156,6 +1338,7 @@ export function createOps(vm: Vm) {
       const paint = ensureBrush(entity, 'paint');
       startStroke(entity, 'paint');
       paint.color = cast.hexColor(colour);
+      paint.fill = true;
     },
 
     changeThickness(entity: Entity, value: number): void {
@@ -1177,6 +1360,7 @@ export function createOps(vm: Vm) {
         const state = ensureBrush(entity, which);
         startStroke(entity, which);
         state.opacity = cast.clamp(state.opacity + value, 0, 100);
+        if (which === 'paint') state.fill = true;
       }
     },
 
@@ -1185,17 +1369,19 @@ export function createOps(vm: Vm) {
         const state = ensureBrush(entity, which);
         startStroke(entity, which);
         state.opacity = cast.clamp(value, 0, 100);
+        if (which === 'paint') state.fill = true;
       }
     },
 
     eraseAll(entity: Entity): void {
       if (entity.brush) {
         entity.brush.strokes = [];
-        entity.brush.path = entity.brush.stop ? [] : [entity.x, entity.y];
+        entity.brush.path = [];
       }
       if (entity.paint) {
         entity.paint.strokes = [];
-        entity.paint.path = entity.paint.stop ? [] : [entity.x, entity.y];
+        entity.paint.path = [];
+        entity.paint.fill = false;
       }
       entity.stamps = [];
       vm.renderer?.eraseAll?.(entity);
@@ -1351,13 +1537,12 @@ export function createOps(vm: Vm) {
       if (!done) {
         return;
       }
+      // Keep the completion callback on the original promise so a resumed value
+      // function sees it immediately; Entry also resolves on speech load failure.
       let finished = false;
-      void done.then(() => {
-        finished = true;
-      });
-      while (!finished) {
-        yield 1;
-      }
+      void done.then(() => { finished = true; }, () => { finished = true; });
+      vm.trackExecutorPromise(done.catch(() => {}));
+      while (!finished) yield 1;
     },
 
     setVoice(entity: Entity, speaker: string, speed: unknown, pitch: unknown): void {
@@ -1546,7 +1731,7 @@ export function createOps(vm: Vm) {
     distanceTo(entity: Entity, targetId: string): number {
       const point = ops.pointOf(targetId);
       if (!point) {
-        return 0;
+        throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'distance_something', { target: targetId }, 'missing_object');
       }
       return Math.sqrt((entity.x - point.x) ** 2 + (entity.y - point.y) ** 2);
     },
@@ -1604,9 +1789,11 @@ export function createOps(vm: Vm) {
       return cast.rgbToHex(r, g, b);
     },
 
-    hexToRgb(hex: unknown, channel: string): number {
+    hexToRgb(hex: unknown, channel: unknown): unknown {
+      // Entry indexes the raw input before converting it to a string.
+      if (hex == null) throw new TypeError(`Cannot read properties of ${hex} (reading '0')`);
       const rgb = cast.hexToRgb(hex);
-      return rgb[channel as 'r' | 'g' | 'b'] ?? 0;
+      return (rgb as unknown as Record<string, unknown>)[String(channel)];
     },
 
     isClicked(): boolean {
@@ -1654,7 +1841,7 @@ export function createOps(vm: Vm) {
       }
       const target = targetFor(targetId);
       if (!target) {
-        return false;
+        throw new RuntimeBlockError('대상 오브젝트를 찾을 수 없습니다', 'reach_something', { target: targetId }, 'missing_object');
       }
       return vm.collision.touchingTarget(entity, target, TOUCH_THRESHOLD);
     },

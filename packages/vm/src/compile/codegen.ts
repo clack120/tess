@@ -7,11 +7,14 @@ import { isNumber } from '../runtime/cast.ts';
 export type { RawBlock, FunctionEntry } from './blocks.ts';
 import type { GeneratedTrace } from '../runtime/diagnostics.ts';
 import { expansionBlock } from '@entropy/core';
+import { blockShape } from './block-shapes.ts';
 
 let nextSourceId = 0;
 
 export interface CompileInput {
   liveEditing?: boolean;
+  clusterTraining?: boolean;
+  numberTraining?: boolean;
   objects: Array<{ id: string; scene?: string; script: string | RawBlock[][] }>;
   // sharedList marks lists no object owns; generated code then reads them without an entity lookup.
   variables: Array<{ id: string; variableType?: string; sharedList?: boolean }>;
@@ -25,6 +28,7 @@ export interface ScriptPlan {
   targetIndex: number;
   event: string;
   filter: string | null;
+  filterValues?: string[];
   blockId: string;
   index: number;
 }
@@ -131,7 +135,7 @@ function slotTrick(param: unknown): 'continue' | 'break' | null {
 function inertValue(param: unknown): boolean {
   if (!isBlock(param)) return true;
   if ((param.statements?.length ?? 0) > 0) return false;
-  if (param.type.startsWith('func_') || param.type === 'calc_rand' ||
+  if (param.type.startsWith('func_') || param.type === 'set_func_variable' || param.type === 'calc_rand' ||
       param.type === 'message_cast' || param.type === 'message_cast_wait') return false;
   if (param.type === 'function_field_string' || param.type === 'function_field_boolean') {
     return false;
@@ -241,23 +245,29 @@ export class Codegen {
         }
         const event = pick(HATS, hat.type);
         if (!event) {
-          // Entry ignores detached stacks and comment-only blocks too.
+          // Detached statements are intentionally ignored; a known event hat
+          // would run in Entry and must be reported as unsupported instead.
+          if (blockShape(hat.type)?.event) this.note(hat.type);
           continue;
         }
         const filterIndex = pick(HAT_FILTER, hat.type);
         const filter =
           filterIndex === undefined ? null : text(hat.params[filterIndex]);
-        if (event === 'keyPress') this.keys?.add(Number(filter));
+        // Entry's event dispatcher matches the delivered string against every
+        // raw parameter, without converting numeric fields to strings.
+        const filterValues = filterIndex === undefined ? undefined : hat.params.filter((value): value is string => typeof value === 'string');
+        if (event === 'keyPress') for (const value of filterValues ?? []) this.keys?.add(Number(value));
         const body = yield* this.compileStack(stack.slice(1), '  ', `object:${object.id}:${hat.id}`);
         this.plans.push({
           targetIndex,
           event,
           filter,
+          filterValues,
           blockId: hat.id,
           index: this.bodies.length,
         });
         this.bodies.push(this.input.liveEditing
-          ? `function* (e, th) { const ctx = { entity: e }; try {\n${body}} catch (x) { if (x !== R.liveCode.exit) throw x; } }`
+          ? `function* (e, th) { const ctx = { entity: e, locals: R.functionLocalDefaults }; try {\n${body}} catch (x) { if (x !== R.liveCode.exit) throw x; } }`
           : `function* (e, th) {\n${body}}`);
         yield;
       }
@@ -286,7 +296,7 @@ export class Codegen {
   // Keep source pieces small enough to yield during serialization and trace
   // indexing. Markers are removed once, before joining the finished module.
   private *moduleParts(): Generator<string> {
-    yield '"use strict";\nconst O = R.ops, V = R.variables, T = R.targets, C = R.cast;\nconst n = C.num, s = C.str, b = C.bool, nf = C.field;';
+    yield '"use strict";\nconst O = R.ops, V = R.variables, T = R.targets, C = R.cast, L = R.functionLocalDefaults;\nconst n = C.num, s = C.str, b = C.bool, nf = C.field;';
     if (this.needsBlockCounts) yield `\nconst B = ${literal(blockCounts(this.input))};`;
     yield '\nconst F = [];';
     for (const [index, source] of this.functionSources.entries()) yield `\nF[${index}] = ${source};`;
@@ -379,7 +389,7 @@ export class Codegen {
     this.loopDepth = 0;
 
     const locals = (fn.localVariables ?? [])
-      .map((local) => `${literal(text(local.id))}: ${literal(local.value ?? 0)}`)
+      .map((local) => `[${literal(text(local.id))}]: R.functionLocalDefaults[${literal(text(local.id))}]`)
       .join(', ');
     const previousLabel = this.funcLabel;
     this.funcLabel = 'fn';
@@ -622,16 +632,16 @@ export class Codegen {
       case 'delete_clone':
         return line('if (e.isClone) { e.removeClone(); O.die(); }');
       case 'remove_all_clones':
-        return line('O.removeAllClones(e);');
+        return line('O.removeAllClones(e); if (e.isClone) O.die();');
 
       case 'message_cast':
         return line(`O.castMessage(${this.field(p[0])});`);
       case 'message_cast_wait':
         return line(`yield* O.castMessageWait(${this.field(p[0])});`);
       case 'start_scene':
-        return line(`O.startScene(${this.field(p[0])}); O.die();`);
+        return line(`if (O.startScene(${this.field(p[0])})) O.die(); ${this.endExecutor()}`);
       case 'start_neighbor_scene':
-        return line(`O.startNeighborScene(${this.field(p[0])}); O.die();`);
+        return line(`if (O.startNeighborScene(${this.field(p[0])})) O.die(); ${this.endExecutor()}`);
       case 'switch_scope':
         return line(`${this.input.liveEditing ? 'ctx.entity = ' : ''}e = O.entityOf(${this.field(p[0])}) || e;`);
 
@@ -660,7 +670,32 @@ export class Codegen {
       case 'hide_list':
         return line(`O.showList(${this.varRef(p[0])}, false);`);
       case 'ask_and_wait':
-        return line(`yield* O.askAndWait(e, ${this.raw(p[0])});`);
+        return line(`yield* O.askAndWait(e, function* () { return ${this.raw(p[0])}; });`);
+      case 'insert_text_block_for_test':
+        return line(`yield* O.predictText(${this.str(p[0])});`);
+      case 'set_cluster_option_k':
+        return line(`O.clusterOption('k', parseInt(${this.str(p[0])}, 10));`);
+      case 'set_cluster_option_centroids':
+        return line(`O.clusterOption('initialCentroids', ${literal(p[0] ?? null)});`);
+      case 'set_number_learning_option_k':
+        return line(`yield* O.numberOption(parseInt(${this.num(p[0])}, 10));`);
+      case 'retrain_model':
+        if (this.input.clusterTraining) return line('yield* O.clusterTrain();');
+        if (this.input.numberTraining) return line('yield* O.numberTrain();');
+        {
+          this.note(block.type);
+          return line(comment(block.type));
+        }
+      case 'insert_data_for_test':
+        return line('yield* O.imageInput();');
+      case 'video_capture_for_image_test':
+        return line(`O.imageCamera(${this.field(p[0])});`);
+      case 'media_pipe_video_screen':
+        return line(`yield* O.videoScreen(${this.field(p[0])});`);
+      case 'media_pipe_flip_camera':
+        return line(`yield* O.videoFlip(${this.field(p[0])});`);
+      case 'media_pipe_set_opacity_camera':
+        return line(`yield* O.videoOpacity(${this.num(p[0])});`);
       case 'set_visible_answer':
         return line(`O.showAnswer(${this.field(p[0])} !== 'HIDE');`);
       case 'speech_to_text_convert':
@@ -670,7 +705,7 @@ export class Codegen {
       case 'set_visible_speech_to_text':
         return line(`O.showSpeechText(${this.field(p[0])} === 'SHOW');`);
       case 'set_func_variable':
-        return line(`L[${this.funcVarKey(p[0])}] = ${this.raw(p[1])};`);
+        return line(`O.setLocalVariable(L, ${this.funcVarKey(p[0])}, ${this.raw(p[1])});`);
 
       case 'text_write':
         return line(`e.setText(${this.str(p[0])});`);
@@ -702,14 +737,14 @@ export class Codegen {
       case 'sound_something_second_with_block':
         return line(`O.playSound(e, ${this.strOf(p[0])}, 0, ${this.numOf(p[1])});`);
       case 'sound_from_to':
-        return line(`O.playSoundRange(e, ${this.strOf(p[0])}, ${this.numOf(p[1])}, ${this.numOf(p[2])});`);
+        return line(`{ const sound = ${this.strOf(p[0])}; if (O.hasSound(e, sound)) O.playSoundRange(e, sound, ${this.numOf(p[1])}, ${this.numOf(p[2])}); }`);
       case 'sound_something_wait_with_block':
         return line(`yield* O.playSoundWait(e, ${this.str(p[0])});`);
       case 'sound_something_second_wait_with_block':
-        return line(`yield* O.playSoundWait(e, ${this.str(p[0])}, 0, ${this.num(p[1])});`);
+        return line(`yield* O.playSoundWait(e, ${this.str(p[0])}, function* () { return ${this.num(p[1])}; });`);
       case 'sound_from_to_and_wait':
         return line(
-          `yield* O.playSoundRangeWait(e, ${this.strOf(p[0])}, ${this.numOf(p[1])}, ${this.numOf(p[2])});`,
+          `{ const sound = ${this.strOf(p[0])}; if (O.hasSound(e, sound)) yield* O.playSoundRangeWait(e, sound, ${this.numOf(p[1])}, ${this.numOf(p[2])}); else yield 0; }`,
         );
       case 'sound_volume_change':
         return line(`O.changeVolume(${this.num(p[0])});`);
@@ -1015,6 +1050,45 @@ export class Codegen {
   private blockValue(block: RawBlock): Value {
     const p = block.params;
 
+    const logistic = /^get_logistic_regression_probability_([1-6])$/.exec(block.type);
+    if (logistic) {
+      const n = Number(logistic[1]);
+      const inputs = Array.from({ length: n }, (_, index) => this.num(p[index * 2 + 1]));
+      return { code: `(yield* O.logisticProbability([${inputs.join(', ')}], ${literal(p[n * 2] ?? '')}))`, kind: 'num' };
+    }
+
+    const tree = /^(get_predict|is_result)_([1-6])$/.exec(block.type);
+    if (tree) {
+      const n = Number(tree[2]);
+      const inputs = Array.from({ length: n }, (_, index) => this.num(p[index * 2 + 1]));
+      const field = tree[1] === 'is_result' ? `, ${literal(p[n * 2] ?? '')}` : '';
+      return { code: `(yield* O.decisionTreePredict([${inputs.join(', ')}]${field}))`, kind: tree[1] === 'is_result' ? 'bool' : 'any' };
+    }
+
+    const cluster = /^get_cluster_centriod_index_([1-6])$/.exec(block.type);
+    if (cluster) {
+      const inputs = Array.from({ length: Number(cluster[1]) }, (_, index) => this.num(p[index * 2 + 1]));
+      return { code: `(yield* O.clusterPredict([${inputs.join(', ')}]))`, kind: 'num' };
+    }
+
+    const regression = /^get_regression_predict_([1-6])$/.exec(block.type);
+    if (regression) {
+      const inputs = Array.from({ length: Number(regression[1]) }, (_, index) => this.num(p[index * 2 + 1]));
+      return { code: `(yield* O.regressionPrediction([${inputs.join(', ')}]))`, kind: 'num' };
+    }
+
+    const numberAi = /^(get_number_learning_predict|get_number_learning_predict_param|is_number_learning_group)_([1-6])$/.exec(block.type);
+    if (numberAi) {
+      const count = Number(numberAi[2]);
+      const inputs = Array.from({ length: count }, (_, index) => this.num(p[index * 2 + 1]));
+      const mode = numberAi[1] === 'get_number_learning_predict' ? 'class' : numberAi[1] === 'is_number_learning_group' ? 'group' : 'parameter';
+      // Entry uses getField for both dropdowns: even a malformed nested block
+      // is returned as an object instead of being executed.
+      const numberField = (index: number) => literal(p[index] === '__proto__' ? '' : p[index]);
+      const args = mode === 'class' ? '' : `, ${numberField(count * 2)}${mode === 'parameter' ? `, ${numberField(count * 2 + 1)}` : ''}`;
+      return { code: `(yield* O.numberPrediction([${inputs.join(', ')}], ${literal(mode)}${args}))`, kind: mode === 'group' ? 'bool' : 'any' };
+    }
+
     switch (block.type) {
       case 'message_cast':
         return { code: `O.castMessage(${this.field(p[0])})`, kind: 'any' };
@@ -1075,13 +1149,13 @@ export class Codegen {
         return { code: `(${this.num(p[0])} / ${this.num(p[2])})`, kind: 'num' };
       // Resolve FIRST, LAST, and RANDOM only at list read slots.
       case 'options_for_list':
-        return { code: this.field(p[0]), kind: 'str' };
+        return { code: this.field(p[0] ?? 'FIRST'), kind: 'any' };
       case 'distance_something':
         return { code: `O.distanceTo(e, ${this.field(p[1])})`, kind: 'num' };
       case 'get_project_timer_value':
         return { code: 'O.timerValue()', kind: 'num' };
       case 'get_date':
-        return { code: `O.dateValue(${this.field(p[1])})`, kind: 'num' };
+        return { code: `O.dateValue(${literal(p[1] ?? null)})`, kind: 'num' };
       case 'get_user_name':
         return { code: 'O.userId()', kind: 'str' };
       case 'get_nickname':
@@ -1106,6 +1180,7 @@ export class Codegen {
         return { code: `(${this.str(p[1])}.indexOf(${this.str(p[3])}) + 1)`, kind: 'num' };
       case 'replace_string':
         return {
+          // Entry evaluates child blocks in parameter order before invoking the block.
           code: `${this.str(p[1])}.split(${this.str(p[3])}).join(${this.str(p[5])})`,
           kind: 'str',
         };
@@ -1117,7 +1192,8 @@ export class Codegen {
           kind: 'str',
         };
       case 'change_hex_to_rgb':
-        return { code: `O.hexToRgb(${this.raw(p[0])}, ${this.field(p[1])})`, kind: 'num' };
+        // Entry reads the channel as a field, including malformed nested values.
+        return { code: `O.hexToRgb(${this.raw(p[0])}, ${literal(p[1] ?? null)})`, kind: 'any' };
       case 'get_boolean_value':
         return { code: `(${this.raw(p[0])} ? 'TRUE' : 'FALSE')`, kind: 'str' };
       case 'get_block_count':
@@ -1145,7 +1221,8 @@ export class Codegen {
       case 'reach_something':
         return { code: `O.touching(e, ${this.field(p[1])})`, kind: 'bool' };
       case 'is_type':
-        return { code: `O.isType(${this.str(p[0])}, ${this.field(p[2])})`, kind: 'bool' };
+        // TYPE is a dropdown: Entry reads a malformed nested block as a field.
+        return { code: `O.isType(${this.str(p[0])}, ${literal(p[2] ?? null)})`, kind: 'bool' };
       case 'boolean_basic_operator':
         return this.compare(block);
       case 'boolean_and_or':
@@ -1189,6 +1266,22 @@ export class Codegen {
         return { code: `O.listIncludes(e, ${this.varRef(p[1])}, ${this.str(p[3])})`, kind: 'bool' };
       case 'get_canvas_input_value':
         return { code: 'O.answer()', kind: 'any' };
+      case 'get_result_info':
+        return { code: `O.decisionTreeInfo(${literal(p[0] ?? null)})`, kind: 'any' };
+      case 'model_is_trained': return { code: 'O.learningTrained()', kind: 'any' };
+      case 'get_cluster_centriod_count': return { code: 'O.clusterCount()', kind: 'any' };
+      case 'get_cluster_centriod_value': return { code: `O.clusterCentroid(${this.num(p[0])}, ${literal(p[1] ?? null)})`, kind: 'any' };
+      case 'set_func_variable':
+        // Entry executes this statement in value slots, then returns undefined.
+        return { code: `O.setLocalVariable(L, ${this.funcVarKey(p[0])}, ${this.raw(p[1])})`, kind: 'any' };
+      case 'test_result':
+        return { code: 'O.learningClass()', kind: 'str' };
+      case 'get_regression_accuracy':
+        return { code: 'O.regressionAccuracy()', kind: 'any' };
+      case 'is_group':
+        return { code: `O.learningIsGroup(${this.num(p[0])})`, kind: 'bool' };
+      case 'accuracy_of_result':
+        return { code: `O.learningProbability(${this.num(p[0])})`, kind: 'num' };
       case 'speech_to_text_get_value':
         return { code: 'O.sttValue()', kind: 'any' };
       case 'check_microphone':
@@ -1196,7 +1289,8 @@ export class Codegen {
       case 'get_microphone_volume':
         return { code: '(yield* O.microphoneVolume())', kind: 'num' };
       case 'get_func_variable':
-        return { code: `L[${this.funcVarKey(p[0])}]`, kind: 'any' };
+        // Entry.Func.getValue falls back to zero for absent or falsy local values.
+        return { code: `(Object.hasOwn(L, ${this.funcVarKey(p[0])}) ? L[${this.funcVarKey(p[0])}] || 0 : 0)`, kind: 'any' };
 
       case 'text_read':
         return { code: `O.readText(e, ${this.field(p[0])})`, kind: 'str' };
@@ -1214,7 +1308,8 @@ export class Codegen {
         return { code: `O.tableCellValue(${this.tableRef(p[0])}, ${this.raw(p[1])})`, kind: 'any' };
       case 'calc_values_from_table':
         return {
-          code: `O.tableCalc(${this.tableRef(p[0])}, ${this.raw(p[1])}, ${this.field(p[2])})`,
+          // Entry evaluates child blocks first, then reads the original dropdown field.
+          code: `O.tableCalc(${this.tableRef(p[0])}, ${this.raw(p[1])}, ${isBlock(p[2]) ? `(${this.raw(p[2])}, null)` : this.field(p[2])})`,
           kind: 'num',
         };
       case 'get_coefficient':
@@ -1233,7 +1328,8 @@ export class Codegen {
       case 'get_sound_speed':
         return { code: 'O.speed()', kind: 'num' };
       case 'get_sound_duration':
-        return { code: `O.soundDuration(e, ${this.field(p[1])})`, kind: 'num' };
+        // Entry evaluates the child, but looks up the original dropdown field.
+        return { code: `O.soundDuration(e, ${isBlock(p[1]) ? `(${this.raw(p[1])}, undefined)` : this.field(p[1])})`, kind: 'any' };
 
       default: {
         const expansion = expansionBlock(block.type);
@@ -1292,8 +1388,12 @@ export class Codegen {
       GREATER_OR_EQUAL: 'cmpGreaterEqual',
       LESS_OR_EQUAL: 'cmpLessEqual',
     };
-    const fn = pick(table, text(block.params[1] ?? 'EQUAL')) ?? 'cmpEqual';
-    return { code: `C.${fn}(${left}, ${right})`, kind: 'bool' };
+    const fn = pick(table, text(block.params[1] ?? 'EQUAL'));
+    // Entry evaluates both inputs even when an unrecognized dropdown value
+    // makes the comparison return undefined.
+    return fn
+      ? { code: `C.${fn}(${left}, ${right})`, kind: 'bool' }
+      : { code: `(${left}, ${right}, undefined)`, kind: 'any' };
   }
 
   private callFunction(block: RawBlock, ind: string, asValue: boolean): { code: string } {

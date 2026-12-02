@@ -1,4 +1,5 @@
-import { Vm, type EntryProjectLike, type EntryUser, type VariableStore } from '../runtime/engine.ts';
+import { LogisticLearning } from './logistic-learning.ts';
+import { Vm, type EntryProjectLike, type EntryUser, type VariableStore, type ImageLearningHost } from '../runtime/engine.ts';
 import { PixiRenderer } from '../render/renderer.ts';
 import { EntryTtsEngine, WebAudioEngine } from '../audio/sound.ts';
 import { EntryTranslator } from './translate.ts';
@@ -14,8 +15,14 @@ import { bindExtras } from './extras.ts';
 import { RuntimeDiagnostics } from './diagnostics.ts';
 import { beginAssetBulk, endAssetBulk, setAssetCache } from './fetch-retry.ts';
 import { mountDiagnostics } from './diagnostics-view.ts';
+import { BrowserVideoInput } from './video-input.ts';
+import { createImageHost } from './image-host.ts';
+import { RegressionLearning } from './regression-learning.ts';
+import { SvmLearning } from './svm-learning.ts';
 
 export interface BootOptions {
+  // Image inference requires a host that owns the model and existing video.
+  imageLearning?: ImageLearningHost | null;
   liveEditing?: boolean;
   // Editors already retain the full native media library; load only what is used.
   preloadAssets?: boolean;
@@ -72,7 +79,7 @@ export interface EntropyHandle {
   defaultDeviceType: 'desktop' | 'tablet' | 'mobile';
   defaultUser: EntryUser | null;
   start(): void;
-  stop(): void;
+  stop(): void | Promise<void>;
   pause(): void;
   inspect(): void;
   downloadDiagnostics(): void;
@@ -274,8 +281,13 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
     // The microphone opens only when a speech block first runs.
     const speechInput = new BrowserSpeechInput(options.speechServer);
     cleanups.push(() => speechInput.close());
+    const videoInput = new BrowserVideoInput(undefined, (video, horizontal, vertical, transparency) => renderer.setVideo(video, horizontal, vertical, transparency));
+    cleanups.push(() => videoInput.close());
     const vm = new Vm({
       liveEditing: options.liveEditing,
+      imageLearning: options.imageLearning,
+      videoInput,
+      textAnalyzer: loadTextAnalyzer,
       renderer,
       audio,
       speech: new EntryTtsEngine(),
@@ -291,9 +303,17 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
       store: options.store === null ? null : (options.store ?? localVariableStore(storeKey(project))),
       kernel: options.kernel !== false,
     });
-    cleanups.push(() => vm.stop());
+    cleanups.push(() => vm.forceStop());
     const loadController = new AbortController();
     cleanups.push(() => loadController.abort());
+    let ownedImage: ReturnType<typeof createImageHost> | null = null;
+    cleanups.push(() => { ownedImage?.dispose(); ownedImage = null; });
+    let ownedRegression: RegressionLearning | null = null;
+    cleanups.push(() => { ownedRegression?.dispose(); ownedRegression = null; });
+    let ownedLogistic: LogisticLearning | null = null;
+    cleanups.push(() => { ownedLogistic?.dispose(); ownedLogistic = null; });
+    let ownedSvm: SvmLearning | null = null;
+    cleanups.push(() => { ownedSvm?.dispose(); ownedSvm = null; });
 
     vm.save.host = options.saveStore === null ? null : (options.saveStore ?? dexieSaveStore(storeKey(project)));
     const checkLoad = () => {
@@ -302,9 +322,24 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
     };
     async function loadProject(next: EntryProjectLike, scene?: string): Promise<void> {
       checkLoad();
-      vm.stop();
+      await vm.stop();
+      checkLoad();
+      ownedImage?.dispose(); ownedImage = null;
+      ownedRegression?.dispose(); ownedRegression = null;
+      ownedSvm?.dispose(); ownedSvm = null;
+      ownedLogistic?.dispose(); ownedLogistic = null;
       await wait(vm.loadAsync(next, loadController.signal));
       checkLoad();
+      if (options.imageLearning === undefined && next.learning?.type === 'image' && next.learning.isActive !== false) {
+        ownedImage = createImageHost(next.learning, videoInput, frame, () => vm.state === 'run', () => vm.pause(), () => vm.start());
+        vm.imageLearning = ownedImage;
+      } else vm.imageLearning = options.imageLearning ?? null;
+      ownedRegression = next.learning?.type === 'regression' && next.learning.isActive !== false ? new RegressionLearning(next.learning) : null;
+      vm.regressionLearning = ownedRegression;
+      ownedSvm = next.learning?.type === 'svm' && next.learning.isActive !== false ? new SvmLearning(next.learning) : null;
+      vm.svmLearning = ownedSvm;
+      ownedLogistic = next.learning?.type === 'logisticRegression' && next.learning.isActive !== false ? new LogisticLearning(next.learning) : null;
+      vm.logisticLearning = ownedLogistic;
       vm.setStartScene(scene);
       // Restore saved values before the work starts on every run.
       await wait(vm.save.load());
@@ -364,7 +399,7 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
     let reloadTail = Promise.resolve();
 
     const question = makeQuestionField(frame, (value) => {
-      vm.pendingAnswer = value;
+      vm.submitAnswer(value);
     }, () => (options.keyTarget ?? view).focus({ preventScroll: true }));
     const originalShow = renderer.showQuestion.bind(renderer);
     renderer.showQuestion = (text: string) => {
@@ -488,9 +523,12 @@ export async function boot(options: BootOptions = {}): Promise<EntropyHandle> {
         vm.start();
       },
       stop: () => {
-        vm.stop();
-        vm.reset();
-        renderer.flush();
+        const pending = vm.stop();
+        const epoch = vm.stopEpoch;
+        const finish = () => { if (vm.stopEpoch === epoch) { vm.reset(); renderer.flush(); } };
+        if (pending) return pending.then(finish);
+        finish();
+        return undefined;
       },
       pause: () => vm.pause(),
       inspect: () => diagnosticView.open(),
@@ -889,3 +927,4 @@ function makeStats(view: HTMLElement): HTMLElement {
   return element;
 }
 
+import { loadTextAnalyzer } from './text-learning.ts';

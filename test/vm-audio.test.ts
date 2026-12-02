@@ -309,6 +309,17 @@ end`);
   assert.deepEqual(mine.calls, ['stopEntity'], '자기 소리만 멈출 때는 읽어주기가 남습니다');
 });
 
+test('sound stop ignores an unrecognized target instead of stopping all audio', () => {
+  const log = recorder();
+  const machine = new Vm({ audio: log.audio as never, speech: log.speech as never });
+  const block = (type: string, params: unknown[] = []) => ({ type, params, statements: [] });
+  machine.load({ scenes: [{ id: 's', name: 's' }], variables: [], messages: [], functions: [],
+    objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [[block('when_run_button_click'), block('sound_silent_all', ['invalid'])]] }] } as never);
+  machine.start(); machine.tick();
+  assert.deepEqual(log.calls, []);
+  assert.deepEqual(machine.errors, []);
+});
+
 test('배경음악 재생은 앞의 것을 한 번만 물린다', () => {
   const { vm: machine, calls } = runVm(`
 scene "s":

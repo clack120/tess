@@ -148,6 +148,21 @@ function decompileProjectUnchecked(
 ): DecompileResult {
   const ctx = buildContext(project, entries, options);
 
+  // Model data can refer to resources outside the .ent; preserving this metadata
+  // alone does not guarantee that the trained model can be used.
+  if (project.learning && typeof project.learning === 'object' && !Array.isArray(project.learning)
+      && Object.keys(project.learning).length > 0) {
+    ctx.warn('AI 학습 정보는 보존하지만 학습된 모델의 사용 가능 여부는 확인하지 못했습니다.', {
+      code: 'D1005', path: 'learning',
+      help: '외부 모델 파일과 예측 블록의 동작은 별도로 확인하고 원본 .ent를 보관하세요.',
+    });
+  } else if (Object.hasOwn(project, 'learning') && (project.learning === null || typeof project.learning !== 'object' || Array.isArray(project.learning))) {
+    ctx.warn('AI 학습 정보가 객체가 아니어서 .etp에 포함되지 않습니다.', {
+      code: 'D1005', path: 'learning',
+      help: '원본 .ent의 learning 값을 확인하고 원본 .ent를 보관하세요.',
+    });
+  }
+
   const lines: string[] = [];
   const section = (file: string, content: string[]) => {
     if (!content.length) return;
@@ -188,6 +203,9 @@ function decompileProjectUnchecked(
   lines.push('project:');
   lines.push(`  title ${entropyString(project.name ?? 'Entropy 작품')}`);
   if (project.description !== undefined) lines.push(`  description ${entropyString(project.description)}`);
+  if (project.learning && typeof project.learning === 'object' && !Array.isArray(project.learning)) {
+    lines.push(`  learning_json ${entropyString(JSON.stringify(project.learning))}`);
+  }
   lines.push(`  fps ${entropyNumber(project.speed ?? 60)}`);
   lines.push('end');
   lines.push('');
@@ -1107,6 +1125,10 @@ function eventHeader(hat: RawBlock | undefined, ctx: DecompileContext): string |
     case 'when_clone_start': return 'when cloned';
     case 'when_message_cast': return `when signal ${entropyString(ctx.messageName(p[1]))}`;
     case 'when_some_key_pressed': {
+      // Entry compares the delivered key string against every raw parameter.
+      // A numeric key or another string in a different slot cannot be faithfully
+      // represented by one Entropy key event; keep that stack as a warning.
+      if (typeof p[1] !== 'string' || p.some((value, index) => index !== 1 && typeof value === 'string' && value !== p[1])) return null;
       const name = keyName(p[1]);
       return name ? `when key ${entropyString(name)}` : null;
     }

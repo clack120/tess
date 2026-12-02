@@ -47,6 +47,30 @@ function unzip(data: Buffer): Map<string, Buffer> {
   return files;
 }
 
+test('AI text model exports include the analyzer and its license', () => {
+  const { project, assets } = fixture();
+  project!.learning = { type: 'text', url: 'learning/models/user/id/1' };
+  const files = unzip(exportZip({ project: project!, assets, name: 'AI' }).data);
+  assert.ok(files.has('vm/khaiii/khaiii.js'));
+  assert.equal(files.get('vm/khaiii/libkhaiii.wasm')!.subarray(0, 4).toString('hex'), '0061736d');
+  assert.ok(files.get('vm/khaiii/resources/config.json')!.length > 0);
+  assert.match(files.get('licenses/khaiii-Apache-2.0.txt')!.toString(), /Apache License/);
+  const html = exportHtml({ project: project!, assets, name: 'AI' }).data.toString();
+  assert.match(html, /vm\/khaiii\/libkhaiii\.wasm/);
+  assert.match(html, /licenses\/khaiii-Apache-2\.0\.txt/);
+});
+
+test('SVM exports include the original browser runtime and its license', () => {
+  const { project, assets } = fixture();
+  project!.learning = { type: 'svm', url: 'learning/models/user/id/1' };
+  const files = unzip(exportZip({ project: project!, assets, name: 'SVM' }).data);
+  assert.ok(files.get('vm/libsvm/libsvm.js')!.length > 100_000);
+  assert.match(files.get('licenses/libsvm-js.txt')!.toString(), /Redistribution and use/);
+  const html = exportHtml({ project: project!, assets, name: 'SVM' }).data.toString();
+  assert.match(html, /vm\/libsvm\/libsvm\.js/);
+  assert.match(html, /licenses\/libsvm-js\.txt/);
+});
+
 test('zip 으로 내보내면 페이지·작품·모듈·에셋이 모두 들어간다', () => {
   const { project, assets } = fixture();
   const made = exportZip({ project: project!, assets, name: '내보내기', kernel: false });

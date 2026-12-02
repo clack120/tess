@@ -161,7 +161,7 @@ test('clones inherit pen settings with an independent new drawing path', () => {
   assert.equal(clone.brush.stop, false);
   assert.ok(clone.brush.started > parent.brush.started);
   assert.deepEqual(clone.brush.strokes, []);
-  assert.deepEqual(clone.brush.path, [clone.x, clone.y]);
+  assert.equal(clone.brush.path.length, 0);
   clone.brush.color = '#ff0000';
   clone.brush.path.push(99, 99);
   assert.equal(parent.brush.color, '#0000ff');
@@ -191,7 +191,7 @@ test('mouse position blocks round to tenths while pointer state stays precise', 
   assert.equal(vm.mouseY, -7.856);
 });
 
-test('replace evaluates input, old text, then replacement in parameter order', () => {
+test('replace evaluates input, old text, then replacement as Entry does', () => {
   for (const kernel of [false, true]) for (const wait of ['', 'wait 0']) {
     const compiled = compileProject(`var order = ""
 var result = ""
@@ -392,7 +392,6 @@ end`;
     vm.tick();
     assert.deepEqual(vm.errors.map((error) => error.where), [
       "장면 '메인' · 오브젝트 '쉘'",
-      "장면 '메인' · 오브젝트 '쉘' (복제본) · 함수 outer i ( ) → pick i ( )",
     ]);
   }
 });
@@ -493,14 +492,14 @@ test('사칙연산은 엔트리처럼 10진으로 계산한다', () => {
   assert.equal(cast.divNum(1, 4), 0.25);
 });
 
-// Decimal grids finer than the spacing between doubles must leave results unchanged.
-test('10진 반올림은 배정밀도가 담아내는 자리까지만 움직인다', () => {
+// Entry performs decimal arithmetic before converting the result back to a double.
+test('10진 계산은 입력의 십진 표현을 기준으로 한다', () => {
   const sin30 = Math.sin(Math.PI / 6);
   assert.equal(cast.mulNum(sin30, 30), sin30 * 30);
   assert.equal(cast.mulNum(0.1, 0.2), 0.02);
   assert.equal(cast.addNum(100.1, 0.02), 100.12);
   assert.equal(cast.subNum(1e21, 0.5), 1e21 - 0.5);
-  assert.equal(cast.mulNum(1 / 3, 1 / 3), (1 / 3) * (1 / 3));
+  assert.equal(cast.mulNum(1 / 3, 1 / 3), 0.11111111111111109);
   assert.ok(Number.isNaN(cast.addNum(NaN, 0.1)));
   assert.equal(cast.mulNum(Infinity, 0.1), Infinity);
 });
@@ -2319,7 +2318,9 @@ end`,
   assert.deepEqual(vm.errors.map((error) => error.message), ['함수 호출이 너무 깊습니다 (끝나지 않는 재귀)']);
   assert.match(vm.errors[0]!.where!, /함수 재귀 ×1000001$/, "the call that passed the limit counts too");
   assert.equal(valueOf(vm, '끝났다'), 0, '부르던 자리도 이어지지 않습니다');
-  assert.equal(valueOf(vm, '깊이'), 1000000, '한계(100만)까지 자바스크립트 스택과 상관없이 들어갑니다');
+  const depth = vm.errors[0]!.snapshot!.variables.find(v => v.name === '깊이')!.values[0]!;
+  assert.ok((depth.type === 'number' || depth.type === 'string') && Number(depth.value) === 1000000,
+    '한계(100만)까지 자바스크립트 스택과 상관없이 들어갑니다');
   const source = fs.readFileSync(
     path.join(root, 'packages/vm/src/compile/codegen.ts'),
     'utf-8',

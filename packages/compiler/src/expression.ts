@@ -28,6 +28,8 @@ const BOOLEAN_TYPES = new Set([
   'is_clicked', 'is_object_clicked', 'is_press_some_key', 'reach_something',
   'is_type', 'is_boost_mode', 'is_current_device_type', 'is_touch_supported',
   'is_included_in_list',
+  'is_group',
+  'check_microphone', 'model_is_trained',
 ]);
 
 const COMPARE_OPERATORS: Record<string, string> = {
@@ -74,7 +76,7 @@ export function isBooleanBlock(node: EntryParam): boolean {
   const { type } = node as EntryBlock;
   if (expansionBlock(type)?.kind === 'boolean') return true;
   // Boolean parameter types vary by function, so match their prefix.
-  return BOOLEAN_TYPES.has(type) || String(type).startsWith('booleanParam_');
+  return BOOLEAN_TYPES.has(type) || /^is_(?:number_learning_group|result)_[1-6]$/.test(String(type)) || String(type).startsWith('booleanParam_');
 }
 
 // Entry reads conditions through getBooleanValue, so keep the original value.
@@ -543,11 +545,97 @@ function compileExpansion(node: CallNode, ctx: Context): EntryBlock | null {
 
 // Keep Entry blocks whose saved input form has no ordinary ETP expression.
 function compileEntryValue(node: CallNode, ctx: Context): EntryBlock | null {
-  const [type, input, field] = node.arguments;
+  const [type, input, field, option] = node.arguments;
   const invalid = (at: Node, message: string) => ctx.error(at, message, { code: 'invalid-entry-value' });
   if (type?.type !== 'String') return invalid(node, 'entry_value() 의 첫 번째 인자는 엔트리 블록 이름이어야 합니다.');
-  if (node.arguments.length > 3) return invalid(node, 'entry_value() 는 인자를 최대 3개 받습니다.');
+  if (node.arguments.length > (type.value === 'calc_values_from_table' || type.value === 'set_func_variable' ? 4 : 3)) {
+    return invalid(node, 'entry_value() 의 인자 수가 너무 많습니다.');
+  }
   switch (type.value) {
+    case 'get_date': {
+      if (!input) return ctx.block(type.value, [null, null, null]);
+      if (input.type === 'String' || input.type === 'Boolean' || input.type === 'Number') {
+        return ctx.block(type.value, [null, input.value, null]);
+      }
+      if (input.type === 'Unary' && input.operator === '-' && input.argument.type === 'Number') {
+        return ctx.block(type.value, [null, -input.argument.value, null]);
+      }
+      const field = compileValue(input, ctx);
+      return field && ctx.block(type.value, [null, field, null]);
+    }
+    case 'get_func_variable': {
+      if (input?.type !== 'String' || field?.type !== 'Number') return invalid(node, '함수 이름과 지역변수 순서를 지정하세요.');
+      const local = ctx.functionByName.get(input.value)?.localVariables[field.value];
+      if (!local) return invalid(node, '함수 지역변수를 찾지 못했습니다.');
+      return ctx.block(type.value, [local.id, null]);
+    }
+    case 'set_func_variable': {
+      if (input?.type !== 'String' || !field) return invalid(node, '지역변수 ID와 값을 지정하세요.');
+      const local = option && field.type === 'Number' ? ctx.functionByName.get(input.value)?.localVariables[field.value] : undefined;
+      if (option && !local) return invalid(node, '함수 지역변수를 찾지 못했습니다.');
+      const value = compileValue(option ?? field, ctx);
+      return value && ctx.block(type.value, [local?.id ?? input.value, value, null]);
+    }
+    case 'options_for_list': {
+      if (!input) return ctx.block(type.value, [null]);
+      if (input.type === 'String' || input.type === 'Boolean' || input.type === 'Number') {
+        return ctx.block(type.value, [input.value]);
+      }
+      if (input.type === 'Unary' && input.operator === '-' && input.argument.type === 'Number') {
+        return ctx.block(type.value, [-input.argument.value]);
+      }
+      return invalid(input, 'options_for_list 의 선택값은 리터럴이어야 합니다.');
+    }
+    case 'get_sound_duration': {
+      if (!input) return ctx.block(type.value, [null, null, null]);
+      const value = compileValue(input, ctx);
+      return value && ctx.block(type.value, [null, value, null]);
+    }
+    case 'change_hex_to_rgb': case 'is_type': {
+      if (!input) return invalid(node, `${type.value} 의 입력 값을 적으세요.`);
+      const value = compileValue(input, ctx);
+      if (!value) return null;
+      const params = (choice: EntryParam): EntryParam[] => type.value === 'is_type'
+        ? [value, null, choice, null] : [value, choice];
+      if (!field) return ctx.block(type.value, params(null));
+      if (field.type === 'String' || field.type === 'Boolean' || field.type === 'Number') {
+        return ctx.block(type.value, params(field.value));
+      }
+      if (field.type === 'Unary' && field.operator === '-' && field.argument.type === 'Number') {
+        return ctx.block(type.value, params(-field.argument.value));
+      }
+      const channel = compileValue(field, ctx);
+      return channel && ctx.block(type.value, params(channel));
+    }
+    case 'calc_values_from_table': {
+      if (!input || !field) return invalid(node, '표와 열을 지정하세요.');
+      const table = tableArgument(input, 'entry_value', ctx);
+      const column = compileValue(field, ctx);
+      if (!table || !column) return null;
+      if (!option) return ctx.block(type.value, [table.id, column, null]);
+      if (option.type === 'String' || option.type === 'Boolean' || option.type === 'Number') {
+        return ctx.block(type.value, [table.id, column, option.value]);
+      }
+      if (option.type === 'Unary' && option.operator === '-' && option.argument.type === 'Number') {
+        return ctx.block(type.value, [table.id, column, -option.argument.value]);
+      }
+      const calculation = compileValue(option, ctx);
+      return calculation && ctx.block(type.value, [table.id, column, calculation]);
+    }
+    case 'get_table_count': {
+      if (!input) return invalid(node, 'get_table_count 의 테이블을 적으세요.');
+      const table = tableArgument(input, 'entry_value', ctx);
+      if (!table) return null;
+      if (!field) return ctx.block(type.value, [table.id, null, null]);
+      if (field.type === 'String' || field.type === 'Boolean' || field.type === 'Number') {
+        return ctx.block(type.value, [table.id, field.value, null]);
+      }
+      if (field.type === 'Unary' && field.operator === '-' && field.argument.type === 'Number') {
+        return ctx.block(type.value, [table.id, -field.argument.value, null]);
+      }
+      const property = compileValue(field, ctx);
+      return property && ctx.block(type.value, [table.id, property, null]);
+    }
     case 'calc_plus':
     case 'calc_minus':
     case 'calc_times':
@@ -578,18 +666,20 @@ function compileEntryValue(node: CallNode, ctx: Context): EntryBlock | null {
       });
       return ctx.block(type.value, [message.id, null]);
     }
-    case 'calc_operation': {
-      if (!input) return invalid(node, 'calc_operation 의 계산 값을 적으세요.');
+    case 'calc_operation': case 'change_string_case': {
+      if (!input) return invalid(node, `${type.value} 의 입력 값을 적으세요.`);
       const value = compileValue(input, ctx);
       if (!value) return null;
-      if (!field) return ctx.block(type.value, [null, value, null, null]);
+      const params = (choice: EntryParam): EntryParam[] => type.value === 'change_string_case'
+        ? [null, value, null, choice, null] : [null, value, null, choice];
+      if (!field) return ctx.block(type.value, params(null));
       if (field.type === 'String' || field.type === 'Boolean' || field.type === 'Number') {
-        return ctx.block(type.value, [null, value, null, field.value]);
+        return ctx.block(type.value, params(field.value));
       }
       if (field.type === 'Unary' && field.operator === '-' && field.argument.type === 'Number') {
-        return ctx.block(type.value, [null, value, null, -field.argument.value]);
+        return ctx.block(type.value, params(-field.argument.value));
       }
-      return invalid(field, 'calc_operation 에 저장된 연산자 값은 리터럴이어야 합니다.');
+      return invalid(field, `${type.value} 에 저장된 선택값은 리터럴이어야 합니다.`);
     }
     default:
       return invalid(type, `entry_value() 는 '${type.value}' 블록을 아직 지원하지 않습니다.`);
@@ -627,6 +717,117 @@ function compileCall(node: CallNode, ctx: Context): EntryBlock | null {
   }
 
   switch (callee) {
+    case 'ai_predict_class': case 'ai_predict_is': {
+      const count = args.length - (callee === 'ai_predict_is' ? 1 : 0);
+      if (count < 1 || count > 6) return ctx.error(node, `${callee}()에는 숫자 입력이 1~6개 필요합니다.`);
+      const params: EntryParam[] = [];
+      for (let i = 0; i < count; i++) {
+        const input = value(i);
+        if (!input) return null;
+        params.push(null, input);
+      }
+      if (callee === 'ai_predict_is') {
+        const field = args[count];
+        if (!field || (field.type !== 'String' && field.type !== 'Number' && field.type !== 'Boolean')) {
+          return ctx.error(node, 'ai_predict_is()의 마지막 분류는 리터럴이어야 합니다.');
+        }
+        params.push(field.value);
+      }
+      return ctx.block(`${callee === 'ai_predict_is' ? 'is_result' : 'get_predict'}_${count}`, params);
+    }
+    case 'ai_train_info': {
+      if (!arity(1)) return null;
+      const field = args[0];
+      if (!field || (field.type !== 'String' && field.type !== 'Number' && field.type !== 'Boolean')) {
+        return ctx.error(node, 'ai_train_info()에는 저장된 선택값 리터럴이 필요합니다.');
+      }
+      return ctx.block('get_result_info', [field.value]);
+    }
+    case 'ai_cluster': {
+      if (args.length < 1 || args.length > 6) return ctx.error(node, 'ai_cluster()에는 숫자 입력이 1~6개 필요합니다.');
+      const params: EntryParam[] = [];
+      for (let i = 0; i < args.length; i++) { const input = value(i); if (!input) return null; params.push(null, input); }
+      return ctx.block(`get_cluster_centriod_index_${args.length}`, params);
+    }
+    case 'ai_is_trained': return arity(0) ? ctx.block('model_is_trained', []) : null;
+    case 'ai_cluster_count': return arity(0) ? ctx.block('get_cluster_centriod_count', []) : null;
+    case 'ai_cluster_centroid': {
+      if (!arity(2)) return null;
+      const index = value(0), attr = args[1];
+      if (!index || !attr || (attr.type !== 'Number' && attr.type !== 'String')) return ctx.error(node, 'ai_cluster_centroid()의 속성은 숫자나 문자열이어야 합니다.');
+      return ctx.block('get_cluster_centriod_value', [index, attr.value]);
+    }
+    case 'set_local_value': {
+      if (!arity(2)) return null;
+      const target = args[0];
+      if (!target || target.type !== 'Identifier') return ctx.error(node, 'set_local_value()의 첫 인자는 함수 지역변수여야 합니다.');
+      const found = ctx.lookupVariable(target.name);
+      if (!found || found.kind !== 'funcLocal') return ctx.error(node, 'set_local_value()의 첫 인자는 함수 지역변수여야 합니다.');
+      const input = value(1);
+      return input && ctx.block('set_func_variable', [found.id, input, null]);
+    }
+    case 'ai_logistic_probability': {
+      const count = args.length - 1;
+      if (count < 1 || count > 6) return ctx.error(node, 'ai_logistic_probability()에는 숫자 입력 1~6개와 분류가 필요합니다.');
+      const params: EntryParam[] = [];
+      for (let i = 0; i < count; i++) { const input = value(i); if (!input) return null; params.push(null, input); }
+      const field = args[count];
+      if (!field || (field.type !== 'String' && field.type !== 'Number' && field.type !== 'Boolean')) return ctx.error(node, '분류는 리터럴이어야 합니다.');
+      params.push(field.value);
+      return ctx.block(`get_logistic_regression_probability_${count}`, params);
+    }
+    case 'ai_regression': {
+      if (args.length < 1 || args.length > 6) return ctx.error(node, 'ai_regression()에는 숫자 입력이 1~6개 필요합니다.');
+      const params: EntryParam[] = [];
+      for (let i = 0; i < args.length; i++) {
+        const input = value(i);
+        if (!input) return null;
+        params.push(null, input);
+      }
+      return ctx.block(`get_regression_predict_${args.length}`, params);
+    }
+    case 'ai_regression_accuracy':
+      return arity(0) ? ctx.block('get_regression_accuracy', []) : null;
+    case 'microphone_available': case 'microphone_volume':
+      if (!arity(0)) return null;
+      ctx.aiUtilizeBlocks.add('audio');
+      return ctx.block(callee === 'microphone_available' ? 'check_microphone' : 'get_microphone_volume', [null]);
+    case 'ai_number_class': case 'ai_number_group': case 'ai_number_value': {
+      const fields = callee === 'ai_number_class' ? 0 : callee === 'ai_number_group' ? 1 : 2;
+      const count = args.length - fields;
+      if (count < 1 || count > 6) return ctx.error(node, `${callee}() 에는 숫자 입력이 1~6개 필요합니다.`);
+      const params: EntryParam[] = [];
+      for (let i = 0; i < count; i++) {
+        const input = value(i);
+        if (!input) return null;
+        params.push(null, input);
+      }
+      for (let i = count; i < args.length; i++) {
+        const arg = args[i]!;
+        if (arg.type === 'String' || arg.type === 'Number' || arg.type === 'Boolean') params.push(arg.value);
+        else {
+          const result = value(i);
+          if (!result) return null;
+          params.push(result);
+        }
+      }
+      const type = callee === 'ai_number_class' ? 'get_number_learning_predict' : callee === 'ai_number_group' ? 'is_number_learning_group' : 'get_number_learning_predict_param';
+      return ctx.block(`${type}_${count}`, params);
+    }
+    case 'ai_class':
+      return arity(0) ? ctx.block('test_result', [null]) : null;
+    case 'ai_is_group': case 'ai_probability': {
+      if (!arity(1)) return null;
+      const group = args[0];
+      if (!group) return null;
+      // The dropdown normally stores a number, but imported projects may use
+      // strings, negative values, or a nested reporter in the same slot.
+      let value: EntryParam | null;
+      if (group.type === 'Number' || group.type === 'String' || group.type === 'Boolean') value = group.value;
+      else if (group.type === 'Unary' && group.operator === '-' && group.argument.type === 'Number') value = -group.argument.value;
+      else value = compileValue(group, ctx);
+      return value === null ? null : ctx.block(callee === 'ai_is_group' ? 'is_group' : 'accuracy_of_result', [value]);
+    }
     case 'entry_value': return compileEntryValue(node, ctx);
     case 'is_number': case 'is_english': case 'is_korean': {
       if (!arity(1)) return null;

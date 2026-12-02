@@ -10,6 +10,46 @@ import { safeIdentifier } from '../packages/decompiler/src/ident.ts';
 
 const utf8 = (data: Uint8Array) => new TextDecoder('utf-8').decode(data);
 
+test('AI learning metadata survives decompilation while external model availability is warned', () => {
+  const project = minimalProject();
+  project.learning = { id: 'model-id', type: 'text', url: '/model', classes: [{ name: '따옴표 "', samples: ['줄\n끝', '\\u2028', '😀'] }] };
+  for (const inline of [true, false]) {
+    const result = decompileProject(project, [], { inline });
+    const warning = result.diagnostics.find(item => item.code === 'D1005');
+    assert.equal(warning?.severity, 'warning');
+    assert.equal(warning?.path, 'learning');
+    assert.match(warning!.help!, /원본 .ent/);
+    assert.equal(result.diagnostics.filter(item => item.code === 'D1005').length, 1);
+    const files = new Map(result.files.map(file => [file.path, utf8(file.data)]));
+    const rebuilt = compileProject(result.source, { path: '/project/main.etp', readFile: file => {
+      const source = files.get(file.replace(/^\/project\//, ''));
+      if (source === undefined) throw new Error(`missing ${file}`);
+      return source;
+    } });
+    assert.deepEqual(rebuilt.errors, []);
+    assert.deepEqual(rebuilt.project?.learning, project.learning);
+  }
+  delete project.learning;
+  assert.ok(!decompileProject(project, [], { inline: true }).diagnostics.some(item => item.code === 'D1005'));
+});
+
+test('invalid learning JSON reports a compilation error', () => {
+  for (const value of ['bad json', '[]', 'null', '42']) {
+    const result = compileProject(`project:\n  learning_json ${JSON.stringify(value)}\nend\n`, { strict: true });
+    assert.equal(result.project, null);
+    assert.ok(result.errors.some(item => item.message.includes('learning_json')));
+  }
+});
+
+test('unexpected non-object learning values are not silently discarded', () => {
+  for (const learning of [null, [], ['model'], 'model', 0, false]) {
+    const project = minimalProject();
+    project.learning = learning;
+    const warning = decompileProject(project, [], { inline: true }).diagnostics.find(item => item.code === 'D1005');
+    assert.match(warning?.message ?? '', /포함되지 않습니다/);
+  }
+});
+
 test('legacy arithmetic and comparison reporters survive decompilation and recompilation', () => {
   const project = minimalProject();
   project.objects = project.objects.slice(0, 1);

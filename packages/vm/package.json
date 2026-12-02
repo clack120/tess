@@ -20,7 +20,10 @@
     "@entropy/core": "workspace:*",
     "@entropy/decompiler": "workspace:*",
     "@entropy/player": "workspace:*",
+    "@tensorflow/tfjs": "4.22.0",
     "dexie": "^4.4.7",
+    "khaiii": "0.0.2",
+    "libsvm-js": "0.2.1",
     "pixi.js": "^8.23.0"
   }
 }

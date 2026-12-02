@@ -5,6 +5,7 @@ export type {
   AudioEngine,
   EntryProjectLike,
   EntryUser,
+  ImageLearningHost,
   Renderer,
   SpeechInput,
   SpeechLanguage,

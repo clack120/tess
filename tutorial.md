@@ -5,6 +5,24 @@ Entropy는 엔트리(playentry.org)의 블록 코드를 텍스트로 작성하�
 
 _(설치 및 실행 방법은 [README.md](./README.md)를 참고하세요.)_
 
+Entry에서 함수 지역변수 대입 블록을 값 자리에 넣은 작품은 `set_local_value(지역변수, 값)`으로 옮깁니다. 이 식은 지역변수를 바꾸고 값은 반환하지 않습니다.
+
+군집 모델의 저장된 중심점을 사용해 `ai_cluster(숫자1, 숫자2)`로 군집 번호를 예측합니다. 입력은 1~6개이며 번호는 1부터 시작합니다. `ai_cluster_count()`는 설정된 군집 수, `ai_cluster_centroid(번호, 속성번호)`는 중심값을 읽습니다. `ai_cluster_set_k(수)`와 `ai_cluster_set_initial("kmpp")`는 학습 옵션을 변경합니다. 재학습은 아직 지원하지 않습니다.
+
+엔트리 작품을 되돌릴 때 학습 정보가 있으면 `project:` 안의 `learning_json` 문자열로 보존합니다. JSON 객체를 문자열로 이스케이프한 값입니다. 예를 들어 `learning_json "{\"type\":\"text\"}"`처럼 씁니다. 학습 샘플과 모델 주소가 포함될 수 있으므로 소스를 공유할 때 내용을 확인하세요. 이 필드는 정보만 보존하며 외부 모델 파일의 접근 가능성이나 예측 블록의 동작을 보장하지 않습니다.
+
+텍스트 학습 모델이 있는 작품에서는 `ai_predict("문장")`로 예측하고, `ai_class()`로 가장 높은 분류 이름을 읽습니다. `ai_is_group(0)`은 첫 번째 분류가 결과인지 판정하고 `ai_probability(0)`은 그 분류의 확률을 돌려줍니다. 분류 번호는 학습 정보에 저장된 순서대로 0부터 시작합니다. 모델은 엔트리 서버에서 가져오므로 실행할 때 해당 모델에 접근할 수 있어야 합니다.
+
+숫자 분류 모델은 `ai_number_class(숫자1, 숫자2)`로 예측합니다. 숫자는 모델에 맞춰 1~6개를 전달합니다. `ai_number_group(숫자1, 숫자2, "분류")`는 예측 결과가 해당 분류인지 판정하며, `ai_number_value(숫자1, 숫자2, "분류", "count")`는 해당 분류의 이웃 개수를 돌려줍니다. 값으로 `"probability"`를 지정하면 엔트리의 확률 값을 읽습니다. 이 함수들은 호출할 때마다 예측합니다. 학습 옵션 변경과 재학습 블록은 아직 지원하지 않습니다.
+
+회귀 모델은 `ai_regression(입력1, 입력2)`로 1~6개 숫자 입력의 결과를 예측하고, `ai_regression_accuracy()`로 학습 결과의 결정계수를 읽습니다.
+
+음성 인식은 `voice_record("Kor")`로 시작하고 `voice_text`로 결과를 읽습니다. 녹음 시간을 지정하려면 `voice_record("Kor", 10)`처럼 두 번째 인자에 초를 넣습니다. 언어는 `"Kor"`, `"Eng"`, `"Jpn"`이며, `microphone_available()`과 `microphone_volume()`으로 마이크 상태와 음량을 확인합니다.
+
+이미지 학습 모델은 `ai_image_input()`으로 이미지 입력 창을 엽니다. 영상 예측은 `ai_image_camera("start")`와 `ai_image_camera("stop")`으로 시작하고 멈춥니다. 영상 예측에는 별도로 켠 카메라가 필요합니다.
+
+`camera_screen("on")`과 `camera_screen("off")`으로 카메라를 켜고 끕니다. `camera_flip("hflip")` 또는 `camera_flip("vflip")`으로 영상을 반전하고 `camera_opacity(50)`으로 투명도를 조절합니다.
+
 ---
 
 ## 1. 시작하기

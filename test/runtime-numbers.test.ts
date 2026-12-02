@@ -4,6 +4,16 @@ import { compileProject } from '@entropy/compiler';
 import { Vm, Variable, Table, cast } from '@entropy/vm';
 import { columnIndex } from '../packages/vm/src/runtime/table.ts';
 
+test('large integer arithmetic uses Entry BigNumber decimal inputs', () => {
+  // Results measured against the BigNumber bundled with Entry 4.0.26.
+  assert.equal(cast.addNum(806035270000, -1.9342909e24), -1.934290899999194e24);
+  assert.equal(cast.subNum(7.5887017e22, 6.2145317e21), 6.96724853e22);
+  assert.equal(cast.mulNum(44967669000000000, 2), 89935338000000000);
+  assert.equal(cast.addNumWith(806035270000, -1.9342909e24, 0, 0), -1.934290899999194e24);
+  assert.equal(cast.subNumWith(7.5887017e22, 6.2145317e21, 0, 0), 6.96724853e22);
+  assert.equal(cast.mulNumWith(44967669000000000, 2, 0, 0), 89935338000000000);
+});
+
 test('numeric text and stored variables follow Entry including exponent edge cases', () => {
   const variable = new Variable('v', 'v', null, 'variable');
   const pattern = /^-?\d+\.?\d*(?:[eE][+-]?\d+)?$/;

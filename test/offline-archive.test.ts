@@ -2,7 +2,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { makeTar } from '../packages/compiler/src/bundle.ts';
-import { projectFromArchive, readArchive } from '../packages/vm/src/offline/archive.ts';
+import { offlineImageModel, offlineModel, projectFromArchive, readArchive } from '../packages/vm/src/offline/archive.ts';
+
+test('offline image model requires every safe weight shard', () => {
+  const path = 'learning/models/u/m/1';
+  const project = { learning: { type: 'image', url: path } };
+  const logisticProject = { learning: { type: 'logisticRegression', url: path } };
+  const encoder = new TextEncoder();
+  const files = new Map([[`${path}/model.json`, encoder.encode(JSON.stringify({ weightsManifest: [{ paths: ['./weights.bin'] }] }))]]);
+  assert.equal(offlineImageModel(project, files), undefined);
+  assert.equal(offlineImageModel(logisticProject, files), undefined);
+  files.set(`${path}/weights.bin`, new Uint8Array([1, 2]));
+  assert.deepEqual([...offlineImageModel(project, files)!.keys()], [`https://playentry.org/uploads/${path}/model.json`, `https://playentry.org/uploads/${path}/weights.bin`]);
+  assert.deepEqual([...offlineImageModel(logisticProject, files)!.keys()], [`https://playentry.org/uploads/${path}/model.json`, `https://playentry.org/uploads/${path}/weights.bin`]);
+  files.set(`${path}/model.json`, encoder.encode(JSON.stringify({ weightsManifest: [{ paths: ['../bad'] }] })));
+  assert.equal(offlineImageModel(project, files), undefined);
+});
+
+test('offline model lookup accepts normalized paths and rejects unsafe or inactive models', () => {
+  const bytes = new Uint8Array([1, 2]);
+  const files = new Map([['learning/models/u/m/1/model.json', bytes]]);
+  const project = (url: string, extra = {}) => ({ learning: { type: 'text', url, ...extra } });
+  assert.deepEqual(offlineModel(project('/learning/models/u/m/1/'), files), { url: 'https://playentry.org/uploads/learning/models/u/m/1/model.json', data: bytes });
+  assert.deepEqual(offlineModel({ learning: { type: 'svm', url: 'learning/models/u/m/1' } }, files), { url: 'https://playentry.org/uploads/learning/models/u/m/1/model.json', data: bytes });
+  assert.equal(offlineModel(project('learning/models/u/m/1', { isActive: false }), files), undefined);
+  assert.equal(offlineModel(project('learning/models/../../secret'), files), undefined);
+  assert.equal(offlineModel(project('https://evil.example/learning/models/u/m/1'), files), undefined);
+});
 
 test('오프라인 실행기는 gzip과 비압축 TAR에서 작품과 미디어를 읽는다', async () => {
   const project = { name: '테스트', objects: [] };

@@ -70,7 +70,7 @@ export function mountDiagnostics(parent: HTMLElement, diagnostics: RuntimeDiagno
   const refresh = () => {
     const report = diagnostics.snapshot();
     const current = report.current;
-    const state = { run: '실행 중', pause: '일시정지', stop: '정지' }[current.state];
+    const state = { run: '실행 중', pause: '일시정지', stop: '정지', stopping: '정지 중' }[current.state];
     status.textContent = `${state} · 장면 ${current.scene.name} · ${current.frame}틱 · 실행 시간 ${(current.clock / 1000).toFixed(2)}초 · 설정 ${current.frameRate}Hz`;
     counts.textContent = `오브젝트 ${current.counts.objects} · 복제본 ${current.counts.clones} · 스레드 ${current.counts.threads} · 기본 리스트 항목 ${current.counts.listItems}`;
     const recent = report.activity.slice(-10);

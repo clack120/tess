@@ -10,12 +10,16 @@ import { EXTRAS_DIALOG_STYLE } from '../web/extras.ts';
 import { zipFiles, type ZipFile } from './zip.ts';
 import { coreExport } from '@entropy/core/node-exports';
 import { DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH } from '../runtime/model.ts';
+import { withLocalLearning } from './learning-asset.ts';
 
 const SRC_DIR = fileURLToPath(new URL('../', import.meta.url));
 const CORE_DIR = fileURLToPath(new URL('../../../core/', import.meta.url));
 const CORE_PREFIX = 'core/';
 const PIXI_FILE = fileURLToPath(new URL('../../node_modules/pixi.js/dist/pixi.mjs', import.meta.url));
 const DEXIE_FILE = fileURLToPath(new URL('../../node_modules/dexie/dist/modern/dexie.mjs', import.meta.url));
+const KHAIII_DIR = fileURLToPath(new URL('../../node_modules/khaiii/dist/', import.meta.url));
+const TF_FILE = fileURLToPath(new URL('../../node_modules/@tensorflow/tfjs/dist/tf.min.js', import.meta.url));
+const SVM_DIR = fileURLToPath(new URL('../../node_modules/libsvm-js/', import.meta.url));
 
 const VM_PREFIX = 'vm/';
 
@@ -273,7 +277,7 @@ function build(options: ExportOptions): Built {
 export function exportZip(options: ExportOptions): ExportResult {
   const built = build(options);
   const rewrites = new Map(built.assets.map((asset) => [asset.target, `assets/${asset.target}`]));
-  const project = withServedAssets(options.project, rewrites);
+  const project = withLocalLearning(withServedAssets(options.project, rewrites), options.assets, 'assets/');
   const config = built.config;
   const files: ZipFile[] = [
     {
@@ -296,6 +300,23 @@ export function exportZip(options: ExportOptions): ExportResult {
     { name: `${VM_PREFIX}pixi.mjs`, data: fs.readFileSync(PIXI_FILE) },
     { name: `${VM_PREFIX}dexie.mjs`, data: fs.readFileSync(DEXIE_FILE) },
   ];
+  if ((options.project.learning?.type === 'image' || options.project.learning?.type === 'regression' || options.project.learning?.type === 'logisticRegression')) {
+    files.push({ name: 'vm/tensorflow/tf.min.js', data: fs.readFileSync(TF_FILE) });
+    files.push({ name: 'licenses/tensorflow-Apache-2.0.txt', data: fs.readFileSync(path.join(KHAIII_DIR, '../LICENSE')) });
+  }
+  if (options.project.learning?.type === 'svm') {
+    files.push({ name: 'vm/libsvm/libsvm.js', data: fs.readFileSync(path.join(SVM_DIR, 'dist/browser/asm/libsvm.js')) });
+    files.push({ name: 'licenses/libsvm-js.txt', data: fs.readFileSync(path.join(SVM_DIR, 'LICENSE')) });
+  }
+  if (options.project.learning && (options.project.learning as Record<string, unknown>).type === 'text') {
+    files.push({ name: 'licenses/khaiii-Apache-2.0.txt', data: fs.readFileSync(path.join(KHAIII_DIR, '../LICENSE')) });
+    for (const name of ['khaiii.js', 'libkhaiii.wasm']) {
+      files.push({ name: `vm/khaiii/${name}`, data: fs.readFileSync(path.join(KHAIII_DIR, name)) });
+    }
+    for (const name of fs.readdirSync(path.join(KHAIII_DIR, 'resources'))) {
+      files.push({ name: `vm/khaiii/resources/${name}`, data: fs.readFileSync(path.join(KHAIII_DIR, 'resources', name)) });
+    }
+  }
   for (const [relative, code] of built.modules) {
     files.push({
       name: `${VM_PREFIX}${asJs(relative)}`,
@@ -334,6 +355,23 @@ export function exportHtml(options: ExportOptions): ExportResult {
   for (const asset of built.assets) {
     files[asset.target] = [asset.type, asset.data.toString('base64')];
   }
+  if ((options.project.learning?.type === 'image' || options.project.learning?.type === 'regression' || options.project.learning?.type === 'logisticRegression')) {
+    files['vm/tensorflow/tf.min.js'] = ['text/javascript', fs.readFileSync(TF_FILE).toString('base64')];
+    files['licenses/tensorflow-Apache-2.0.txt'] = ['text/plain', fs.readFileSync(path.join(KHAIII_DIR, '../LICENSE')).toString('base64')];
+  }
+  if (options.project.learning?.type === 'svm') {
+    files['vm/libsvm/libsvm.js'] = ['text/javascript', fs.readFileSync(path.join(SVM_DIR, 'dist/browser/asm/libsvm.js')).toString('base64')];
+    files['licenses/libsvm-js.txt'] = ['text/plain', fs.readFileSync(path.join(SVM_DIR, 'LICENSE')).toString('base64')];
+  }
+  if (options.project.learning && (options.project.learning as Record<string, unknown>).type === 'text') {
+    files['licenses/khaiii-Apache-2.0.txt'] = ['text/plain', fs.readFileSync(path.join(KHAIII_DIR, '../LICENSE')).toString('base64')];
+    for (const name of ['khaiii.js', 'libkhaiii.wasm']) {
+      files[`vm/khaiii/${name}`] = [name.endsWith('.js') ? 'text/javascript' : 'application/wasm', fs.readFileSync(path.join(KHAIII_DIR, name)).toString('base64')];
+    }
+    for (const name of fs.readdirSync(path.join(KHAIII_DIR, 'resources'))) {
+      files[`vm/khaiii/resources/${name}`] = ['application/octet-stream', fs.readFileSync(path.join(KHAIII_DIR, 'resources', name)).toString('base64')];
+    }
+  }
   const config = built.config;
   const runner = bootModule(
     {
@@ -348,8 +386,9 @@ export function exportHtml(options: ExportOptions): ExportResult {
   const bootstrap = `
 const SOURCES = ${literal(sources)};
 const FILES = ${literal(files)};
-const PROJECT = ${literal(JSON.stringify(options.project))};
+const PROJECT = ${literal(JSON.stringify(withLocalLearning(options.project, options.assets, 'assets/')))};
 const RUNNER = ${literal(runner)};
+// Keep bundled Khaiii's license available in the standalone HTML source.
 
 // Match asset paths by suffix so both relative and browser-resolved absolute URLs reach memory files.
 const bytesOf = (base64) => {
@@ -367,6 +406,8 @@ for (const name of Object.keys(FILES)) {
 const lookup = (url) => {
   const clean = String(url).split(/[?#]/)[0];
   if (FILES[clean]) return clean;
+  // Khaiii's blob-loaded script resolves its WASM relative to the page origin.
+  if ((clean === 'libkhaiii.wasm' || clean.endsWith('/libkhaiii.wasm')) && FILES['vm/khaiii/libkhaiii.wasm']) return 'vm/khaiii/libkhaiii.wasm';
   const names = byTail.get(clean.split('/').pop()) || [];
   return names.find((name) => clean.endsWith(name)) || null;
 };
@@ -380,6 +421,9 @@ window.fetch = function (input, init) {
 };
 
 const blobUrl = (text, type) => URL.createObjectURL(new Blob([text], { type }));
+if (FILES['vm/khaiii/khaiii.js']) window.__entropyKhaiiiScript = URL.createObjectURL(new Blob([bytesOf(FILES['vm/khaiii/khaiii.js'][1])], { type: 'text/javascript' }));
+if (FILES['vm/tensorflow/tf.min.js']) window.__entropyTensorFlowScript = URL.createObjectURL(new Blob([bytesOf(FILES['vm/tensorflow/tf.min.js'][1])], { type: 'text/javascript' }));
+if (FILES['vm/libsvm/libsvm.js']) window.__entropySvmScript = URL.createObjectURL(new Blob([bytesOf(FILES['vm/libsvm/libsvm.js'][1])], { type: 'text/javascript' }));
 const imports = {};
 for (const name of Object.keys(SOURCES)) imports[name] = blobUrl(SOURCES[name], 'text/javascript');
 const map = document.createElement('script');

@@ -103,6 +103,18 @@ test('keeping Entropy source never makes it the execution input', async (t) => {
   assert.deepEqual(loaded.project, work);
 });
 
+test('unsupported Entry event hats are reported while detached ordinary blocks stay ignored', () => {
+  const work = project();
+  work.objects[0]!.script = JSON.stringify([
+    [{ id: 'event', type: 'when_hand_detection', params: [] }, { id: 'body', type: 'move_x', params: [1] }],
+    [{ id: 'detached', type: 'move_y', params: [1] }],
+  ]);
+  const vm = new Vm({ renderer: null, audio: null });
+  vm.load(work as never);
+  assert.equal(vm.unknownBlocks.get('when_hand_detection'), 1);
+  assert.equal(vm.unknownBlocks.has('move_y'), false);
+});
+
 test('unknown blocks and runtime errors retain their original identifiers after .ent loading', async (t) => {
   const work = project();
   work.objects[0]!.script = JSON.stringify([[{ id: 'hat-original', type: 'when_run_button_click' },
@@ -167,6 +179,25 @@ test('raw .ent media URLs are served with their original bytes', {
       assert.equal(fetched.status, 200);
       assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), expected);
     }
+  } finally { await server.close(); }
+});
+
+test('the run server serves analyzer resources with WASM MIME and rejects paths outside the bundle', {
+  skip: process.env.GITHUB_ACTIONS === 'true' ? 'HTTP server test can time out on hosted runners' : false,
+}, async (t) => {
+  const { file } = fixture(t);
+  const loaded = await load(t, file);
+  const server = await serveVm({ ...loaded, port: 0 });
+  try {
+    const wasm = await fetch(new URL('vm/khaiii/libkhaiii.wasm', server.url));
+    assert.equal(wasm.status, 200);
+    assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+    assert.deepEqual(Buffer.from(await wasm.arrayBuffer()).subarray(0, 4), Buffer.from([0, 97, 115, 109]));
+    const config = await fetch(new URL('vm/khaiii/resources/config.json', server.url));
+    assert.equal(config.status, 200);
+    assert.ok((await config.json() as { class_num: number }).class_num > 0);
+    const outside = await fetch(new URL('vm/khaiii/%2e%2e%2f%2e%2e%2fpackage.json', server.url));
+    assert.equal(outside.status, 404);
   } finally { await server.close(); }
 });
 
