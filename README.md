@@ -53,7 +53,7 @@ bun entropy run examples/all_blocks.etp --entry
 
 ## EntryJS 배포 변경 확인
 
-GitHub Actions의 `Check EntryJS deployment`는 매일 03:23 UTC에 실제 서비스의 `entry.min.js`를 내려받아 [기준 SHA-256](.github/entryjs-baseline.json)과 비교합니다. 바뀌면 기준·직전·현재 해시, 기준 기록 당시와 현재의 `@entrylabs/entry` lockfile 버전이 담긴 이슈를 만듭니다. 이슈가 마지막 관찰 상태를 기록하므로 같은 배포에는 반복 알림을 보내지 않고 이전 해시로 돌아가거나 재배포된 경우에도 새 이슈를 만듭니다. GitHub 저장소의 이슈 알림 설정에 따라 알림을 받습니다.
+GitHub Actions의 `Check EntryJS deployment`는 매일 03:23 UTC에 실제 서비스의 `entry.min.js`를 내려받아 [기준 SHA-256](.github/entryjs-baseline.json)과 비교합니다. 바뀌면 기준·직전·현재 해시, 기준 기록 당시와 현재의 `@entrylabs/entry` lockfile 버전이 담긴 이슈를 만들고 저장소 소유자에게 할당합니다. 이슈가 마지막 관찰 상태를 기록하므로 같은 배포에는 반복 알림을 보내지 않고 이전 해시로 돌아가거나 재배포된 경우에도 새 이슈를 만듭니다. 알림 전달 방식은 GitHub 계정의 알림 설정을 따릅니다.
 
 이 검사는 해당 JS 파일만 감시합니다. 앱의 다른 청크·리소스나 동작 변경은 확인하지 않으며, 서비스 배포 파일이 기록된 npm 버전과 일치한다는 보장도 없습니다. 다운로드나 GitHub API가 실패하면 변경으로 처리하지 않고 Actions 작업을 실패시킵니다.
 

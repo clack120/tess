@@ -33,6 +33,7 @@ test('unchanged deployments are quiet while every observed rollback or redeploym
     assert.equal(await notifyChange({ ...options, hash, fetcher: gh.fetcher }), expected);
   }
   assert.equal(gh.count(), 3);
+  assert.deepEqual(gh.issues[0].assignees, ['owner']);
   assert.match(gh.issues[0].body, new RegExp(`entryjs-deployment-v3:3:${generation}:${a}:${a}:${b}`));
   assert.match(gh.issues[1].body, new RegExp(`entryjs-deployment-v3:2:${generation}:${a}:${b}:${a}`));
   assert.ok(gh.issues[0].body.includes('4.0.26'));

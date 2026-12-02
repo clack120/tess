@@ -50,7 +50,7 @@ export async function notifyChange({ hash, baseline, generation, referenceVersio
   const marker = `<!-- entryjs-deployment-v3:${sequence}:${generation}:${baseline}:${previous}:${hash} -->`;
   const body = `${marker}\nEntryJS 배포 파일이 마지막 확인 이후 바뀌었습니다.\n\n- 기준 SHA-256: \`${baseline}\`\n- 직전 SHA-256: \`${previous}\`\n- 현재 SHA-256: \`${hash}\`\n- 기준 기록 당시 비교용 @entrylabs/entry lockfile 버전: \`${referenceVersion}\`\n- 현재 비교용 @entrylabs/entry lockfile 버전: \`${currentVersion}\` (선언 범위: \`${declaredVersion}\`)\n- 파일: ${ENTRY_URL}\n\n배포 파일이 이 npm 버전과 일치한다는 뜻은 아닙니다. 이 검사는 entry.min.js만 확인하며 앱의 다른 청크와 리소스는 감시하지 않습니다. 변경 내용을 검토한 뒤 기준 갱신 방법은 README를 확인하세요.`;
   const response = await fetcher(api, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
-    body: JSON.stringify({ title: `EntryJS 배포 변경 감지: ${hash.slice(0, 12)}`, body }) });
+    body: JSON.stringify({ title: `EntryJS 배포 변경 감지: ${hash.slice(0, 12)}`, body, assignees: [repository.split('/')[0]] }) });
   if (!response.ok) throw new Error(`GitHub issue creation failed: HTTP ${response.status}`);
   return 'reported';
 }
