@@ -201,3 +201,89 @@ test('closing during preload aborts requests without restarting audio for the re
   assert.equal(requests, 2); assert.equal(contexts.length, 1);
   assert.equal(contexts[0].state, 'closed');
 });
+
+test('large identical URLs decode once while fetch, playback and stops remain independent', async t => {
+  const counts = new Map<string, number>();
+  const payload = new Uint8Array(1024 * 1024); payload[12] = 7;
+  const { engine, decodes, sources } = setup(t, async input => {
+    const url = String(input); counts.set(url, (counts.get(url) ?? 0) + 1);
+    if (url === '/failed') return new Response(null, { status: 404 });
+    const value = payload.slice(); if (url === '/different') value[20] = 9;
+    return new Response(value);
+  });
+  const first = sound('first', '/first'), second = sound('second', '/second'), different = sound('different', '/different');
+  await engine.preload([first, second, different, sound('failed', '/failed')]);
+  assert.equal(counts.size, 4);
+  assert.equal(decodes.length, 2);
+  engine.play(first, 'first'); engine.play(second, 'second');
+  assert.equal(sources.length, 2); assert.equal(sources[0].buffer, sources[1].buffer);
+  engine.stopEntity('first'); assert.equal(sources[0].stopped, true); assert.equal(sources[1].stopped, false);
+  engine.retain([second]);
+  assert.equal((engine as any).buffers.has('/first'), false);
+  assert.equal((engine as any).buffers.has('/second'), true);
+  assert.equal((engine as any).sharedDecodeBytes, 0);
+});
+
+test('shared large decode keeps pending playback cancellation local to each entity', async t => {
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  let finishDigests!: () => void; let digested = 0;
+  const bothDigested = new Promise<void>(resolve => { finishDigests = resolve; });
+  stub(t, crypto.subtle, 'digest', async (...args: Parameters<SubtleCrypto['digest']>) => { const result = await digest(...args); if (++digested === 2) finishDigests(); return result; });
+  const payload = new Uint8Array(1024 * 1024); payload[4] = 42;
+  const { engine, decodes, sources, hold } = setup(t, async () => new Response(payload.slice()));
+  hold();
+  const first = sound('first', '/shared-one'), second = sound('second', '/shared-two');
+  engine.play(first, 'first'); engine.play(second, 'second');
+  for (let i = 0; i < 100 && decodes.length === 0; i++) await new Promise(r => setTimeout(r, 2));
+  assert.equal(decodes.length, 1);
+  await bothDigested; await Promise.resolve();
+  engine.stopEntity('first');
+  decodes[0]!.resolve({ duration: 1 } as AudioBuffer);
+  for (let i = 0; i < 100 && sources.length === 0; i++) await new Promise(r => setTimeout(r, 2));
+  assert.equal(decodes.length, 1); assert.equal(sources.length, 1);
+});
+
+test('hash collisions never share unequal audio bytes', async t => {
+  stub(t, crypto.subtle, 'digest', async () => new Uint8Array(32).buffer);
+  const { engine, decodes } = setup(t, async input => {
+    const bytes = new Uint8Array(1024 * 1024); bytes[100] = String(input) === '/one' ? 1 : 2;
+    return new Response(bytes);
+  });
+  await engine.preload([sound('one', '/one'), sound('two', '/two')]);
+  assert.equal(decodes.length, 2);
+});
+
+test('closing while hashing cannot decode or retain the removed sound', async t => {
+  let resolveDigest!: (value: ArrayBuffer) => void;
+  let digestStarted!: () => void;
+  const started = new Promise<void>(resolve => { digestStarted = resolve; });
+  stub(t, crypto.subtle, 'digest', () => { digestStarted(); return new Promise<ArrayBuffer>(resolve => { resolveDigest = resolve; }); });
+  const { engine, decodes } = setup(t, async () => new Response(new Uint8Array(1024 * 1024)));
+  const pending = engine.preload([sound('one', '/one')]);
+  await started; engine.close(); resolveDigest(new Uint8Array(32).buffer); await pending;
+  assert.equal(decodes.length, 0);
+  assert.equal((engine as any).sharedDecodeBytes, 0);
+  assert.equal((engine as any).buffers.size, 0);
+});
+
+test('removing one URL during a shared decode does not cancel the other', async t => {
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  let finishDigests!: () => void; let digested = 0;
+  const bothDigested = new Promise<void>(resolve => { finishDigests = resolve; });
+  stub(t, crypto.subtle, 'digest', async (...args: Parameters<SubtleCrypto['digest']>) => { const result = await digest(...args); if (++digested === 2) finishDigests(); return result; });
+  const payload = new Uint8Array(1024 * 1024); payload[7] = 31;
+  const { engine, decodes, hold } = setup(t, async () => new Response(payload.slice()));
+  hold();
+  const first = sound('first', '/remove'), second = sound('second', '/keep');
+  engine.retain([first, second]);
+  const pending = engine.preload([first, second]);
+  for (let i = 0; i < 100 && decodes.length === 0; i++) await new Promise(r => setTimeout(r, 2));
+  assert.equal(decodes.length, 1);
+  await bothDigested; await Promise.resolve();
+  engine.retain([second]);
+  decodes[0]!.resolve({ duration: 1 } as AudioBuffer);
+  await pending;
+  assert.equal(decodes.length, 1);
+  assert.equal((engine as any).buffers.has('/remove'), false);
+  assert.equal((engine as any).buffers.has('/keep'), true);
+});

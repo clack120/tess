@@ -11,6 +11,17 @@ interface Playing {
   finish(): void;
 }
 
+interface SharedDecode {
+  bytes: ArrayBuffer;
+  promise: Promise<AudioBuffer>;
+}
+
+// Bound the compressed copies retained for exact comparisons. Small sounds do
+// not justify hashing and comparing; oversized ones keep the normal URL path.
+const SHARED_DECODE_MIN = 1024 * 1024;
+const SHARED_DECODE_MAX = 8 * 1024 * 1024;
+const SHARED_DECODE_BUDGET = 16 * 1024 * 1024;
+
 export class WebAudioEngine implements AudioEngine {
   private readonly readBuffer: ((sound: Sound) => AudioBuffer | undefined) | undefined;
   private context: AudioContext | null = null;
@@ -18,6 +29,8 @@ export class WebAudioEngine implements AudioEngine {
   // Entry keeps background music separate from sounds, so volume, speed, and stop affect sounds only.
   private master: GainNode | null = null;
   private readonly buffers = new Map<string, AudioBuffer>();
+  private readonly sharedDecodes = new Map<string, SharedDecode[]>();
+  private sharedDecodeBytes = 0;
   private readonly loading = new Map<string, { promise: Promise<AudioBuffer | null>; controller: AbortController; cache: boolean }>();
   private preloadGeneration = 0;
   private readonly playing = new Set<Playing>();
@@ -95,6 +108,9 @@ export class WebAudioEngine implements AudioEngine {
 
   retain(sounds: Sound[]): void {
     this.preloadGeneration += 1;
+    // Existing URL buffers survive as before; comparisons never keep removed
+    // project data alive or allow a late decode to repopulate this index.
+    this.clearSharedDecodes();
     const urls = new Set(sounds.filter(sound => sound.duration).map(sound => sound.fileurl));
     for (const url of this.buffers.keys()) {
       if (!urls.has(url)) this.buffers.delete(url);
@@ -144,7 +160,7 @@ export class WebAudioEngine implements AudioEngine {
         signal.throwIfAborted();
         const bytes = await response.arrayBuffer();
         signal.throwIfAborted();
-        const decoded = await context.decodeAudioData(bytes);
+        const decoded = await this.decode(context, bytes, signal);
         if (signal.aborted || this.context !== context) return null;
         if (loading.cache) this.buffers.set(url, decoded);
         return decoded;
@@ -160,6 +176,59 @@ export class WebAudioEngine implements AudioEngine {
     loading = { promise: job, controller, cache: true };
     this.loading.set(url, loading);
     return job;
+  }
+
+  private clearSharedDecodes(): void {
+    this.sharedDecodes.clear();
+    this.sharedDecodeBytes = 0;
+  }
+
+  private async decode(context: AudioContext, bytes: ArrayBuffer, signal: AbortSignal): Promise<AudioBuffer> {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle || bytes.byteLength < SHARED_DECODE_MIN || bytes.byteLength > SHARED_DECODE_MAX) {
+      return context.decodeAudioData(bytes);
+    }
+    const generation = this.preloadGeneration;
+    let digest: ArrayBuffer;
+    try { digest = await subtle.digest('SHA-256', bytes); }
+    catch { signal.throwIfAborted(); return context.decodeAudioData(bytes); }
+    signal.throwIfAborted();
+    if (this.context !== context || generation !== this.preloadGeneration) return context.decodeAudioData(bytes);
+    const key = `${bytes.byteLength}:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+    const input = new Uint8Array(bytes);
+    const candidates = this.sharedDecodes.get(key);
+    for (const candidate of candidates ?? []) {
+      const previous = new Uint8Array(candidate.bytes);
+      let equal = true;
+      for (let i = 0; i < input.length; i++) {
+        if (input[i] !== previous[i]) { equal = false; break; }
+      }
+      if (equal) return candidate.promise;
+    }
+    // decodeAudioData detaches its argument, so preserve the original for
+    // collision-safe comparisons while decoding a copy.
+    while (this.sharedDecodeBytes + bytes.byteLength > SHARED_DECODE_BUDGET) {
+      const oldest = this.sharedDecodes.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      const removed = this.sharedDecodes.get(oldest)!;
+      for (const item of removed) this.sharedDecodeBytes -= item.bytes.byteLength;
+      this.sharedDecodes.delete(oldest);
+    }
+    const entry: SharedDecode = { bytes, promise: context.decodeAudioData(bytes.slice(0)) };
+    const list = this.sharedDecodes.get(key) ?? [];
+    list.push(entry);
+    this.sharedDecodes.set(key, list);
+    this.sharedDecodeBytes += bytes.byteLength;
+    void entry.promise.catch(() => {
+      const current = this.sharedDecodes.get(key);
+      const index = current?.indexOf(entry) ?? -1;
+      if (current && index >= 0) {
+        current.splice(index, 1);
+        this.sharedDecodeBytes -= entry.bytes.byteLength;
+        if (!current.length) this.sharedDecodes.delete(key);
+      }
+    });
+    return entry.promise;
   }
 
   play(sound: Sound, entityId: string, startMs = 0, durationMs?: number, tracked = true): (() => void) | void {
@@ -299,6 +368,7 @@ export class WebAudioEngine implements AudioEngine {
     for (const entry of [...this.playing]) this.stopEntry(entry);
     this.stopBgm();
     this.buffers.clear();
+    this.clearSharedDecodes();
     this.loading.clear();
     void this.context?.close().catch(() => undefined);
     this.context = null;
