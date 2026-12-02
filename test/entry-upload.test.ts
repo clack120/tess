@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { makeTar } from '@entropy/compiler';
+import { readTar } from '@entropy/decompiler';
+import { EntrySession } from '../packages/cli/src/entry-session.ts';
+import { readInputs, upload } from '../packages/cli/src/upload.ts';
+
+const CDN = 'https://entry-cdn.pstatic.net';
+
+function archive(pictures: { name: string; filename: string; bytes: Buffer }[]): Buffer {
+  const project = {
+    name: '작품', scenes: [{ id: 's', name: '장면 1' }],
+    objects: [{ id: 'o', name: '오브젝트', sprite: {
+      pictures: pictures.map(({ name, filename }, index) => ({
+        id: `p${index}`, name, filename, imageType: 'png',
+        fileurl: `temp/${filename.slice(0, 2)}/${filename.slice(2, 4)}/image/${filename}.png`,
+      })),
+      sounds: [],
+    } }],
+  };
+  return gzipSync(makeTar([
+    { name: 'temp/project.json', data: Buffer.from(JSON.stringify(project)) },
+    ...pictures.map(({ filename, bytes }) => ({
+      name: `temp/${filename.slice(0, 2)}/${filename.slice(2, 4)}/image/${filename}.png`, data: bytes,
+    })),
+  ]));
+}
+
+/** A fake playentry.org: sign-in, a CDN holding `stored`, the import and delete routes. */
+function fakeEntry(stored: Map<string, Buffer>) {
+  const calls: string[] = [];
+  const imported: string[][] = [];
+  const deleted: string[] = [];
+  let cookie = '';
+  const request: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    calls.push(`${init?.method ?? 'GET'} ${url.origin === CDN ? 'cdn' : ''}${url.pathname}`);
+    if (url.origin === CDN) {
+      const bytes = stored.get(url.pathname);
+      if (!bytes) return new Response(null, { status: 404 });
+      return new Response(init?.method === 'HEAD' ? null : new Uint8Array(bytes), { headers: { 'content-length': String(bytes.length) } });
+    }
+    if (url.pathname === '/signin') {
+      const response = new Response('<meta name="csrf-token" content="csrf"/><script id="__NEXT_DATA__" type="application/json">{"buildId":"build1"}</script>');
+      response.headers.append('set-cookie', '_csrf=a; Path=/');
+      return response;
+    }
+    if (url.pathname === '/graphql/SIGNIN_BY_USERNAME') {
+      assert.equal(headers.get('csrf-token'), 'csrf');
+      const response = Response.json({ data: { signinByUsername: { id: 'u1', nickname: 'tester' } } });
+      // Entry clears a cookie and sets the session in the same reply.
+      response.headers.append('set-cookie', 'ETR_CHK=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/');
+      response.headers.append('set-cookie', 'ETR_SID=session; Path=/');
+      return response;
+    }
+    if (url.pathname === '/_next/data/build1/ko.json') {
+      cookie = headers.get('cookie') ?? '';
+      return Response.json({ pageProps: {}, initialState: { common: { user: { xToken: 'token' } } } });
+    }
+    if (url.pathname === '/rest/project/upload') {
+      const file = (init?.body as FormData).get('projects') as File;
+      const entries = await readTar(gunzipSync(Buffer.from(await file.arrayBuffer())));
+      const project = JSON.parse(Buffer.from(entries[0]!.data).toString());
+      imported.push(entries.slice(1).map(entry => entry.name));
+      for (const entry of entries.slice(1)) {
+        const name = entry.name.split('/').at(-1)!.replace(/\.png$/, '');
+        stored.set(`/uploads/${name.slice(0, 2)}/${name.slice(2, 4)}/image/${name}.png`, Buffer.from(entry.data));
+      }
+      return Response.json({ ...project, _id: 'carrier00000000000000000' });
+    }
+    if (url.pathname === '/graphql/DELETE_PROJECT') {
+      assert.equal(headers.get('x-token'), 'token');
+      deleted.push(JSON.parse(String(init?.body)).variables.id);
+      return Response.json({ data: { deleteProject: { status: 0, result: { success: 'ok' } } } });
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  return { request, calls, imported, deleted, cookie: () => cookie };
+}
+
+test('raw assets skip files already on the server, rename taken names and delete the carrier', async t => {
+  const mine = Buffer.from('my picture');
+  const theirs = Buffer.from('someone else');
+  const kept = Buffer.from('already there');
+  const stored = new Map([
+    ['/uploads/aa/aa/image/aaaataken.png', theirs],
+    ['/uploads/bb/bb/image/bbbbkept.png', kept],
+  ]);
+  const entry = fakeEntry(stored);
+  const session = await EntrySession.signIn('tester', 'secret', entry.request);
+  // The cleared cookie is dropped, not sent back empty.
+  assert.equal(entry.cookie(), '_csrf=a; ETR_SID=session');
+
+  const folder = await mkdtemp(path.join(tmpdir(), 'entry-upload-test-'));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const file = path.join(folder, 'work.ent');
+  await writeFile(file, archive([
+    { name: 'mine', filename: 'aaaataken', bytes: mine },
+    { name: 'kept', filename: 'bbbbkept', bytes: kept },
+  ]));
+  const target = { kind: 'files-only' } as const;
+  const result = await upload(await readInputs([file], target), { target, session, fetch: entry.request, log: () => {} });
+
+  const renamed = createHash('sha256').update(mine).digest('hex').slice(0, 32);
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(result.reused, ['bbbbkept']);
+  assert.deepEqual(entry.imported, [[`temp/${renamed.slice(0, 2)}/${renamed.slice(2, 4)}/image/${renamed}.png`]]);
+  assert.deepEqual(entry.deleted, ['carrier00000000000000000']);
+  assert.deepEqual(result.pictures.map(picture => picture.filename), [renamed, 'bbbbkept']);
+  assert.equal(result.pictures[0]!.fileurl, `/uploads/${renamed.slice(0, 2)}/${renamed.slice(2, 4)}/image/${renamed}.png`);
+  assert.equal(stored.get('/uploads/aa/aa/image/aaaataken.png'), theirs);
+});
+
+test('a project JSON whose picture is neither beside it nor on Entry is not uploaded', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'entry-upload-test-'));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const entry = fakeEntry(new Map([['/uploads/bb/bb/image/bbbbkept.png', Buffer.from('on entry')]]));
+  const session = await EntrySession.signIn('tester', 'secret', entry.request);
+  const project = { name: '작품', scenes: [], objects: [{ id: 'o', name: '오브젝트', sprite: { sounds: [], pictures: [
+    { id: 'a', name: 'kept', filename: 'bbbbkept', imageType: 'png', fileurl: null },
+    { id: 'b', name: 'lost', filename: 'ccccgone', imageType: 'png', fileurl: null },
+  ] } }] };
+  const file = path.join(folder, 'project.json');
+  await writeFile(file, JSON.stringify(project));
+  const target = { kind: 'project', id: '0123456789abcdef01234567' } as const;
+  await assert.rejects(upload(await readInputs([file], target), { target, session, fetch: entry.request, log: () => {} }),
+    /lost.*ccccgone/s);
+  assert.deepEqual(entry.calls.filter(call => call.includes('graphql/UPDATE') || call.includes('rest/')), []);
+});
+
+test('the size check counts what MongoDB stores, not the escaped JSON', async () => {
+  const { bsonSize } = await import('../packages/cli/src/upload.ts');
+  assert.equal(bsonSize({}), 5);
+  assert.equal(bsonSize({ a: 'xy' }), 5 + 1 + 2 + 4 + 2 + 1);
+  assert.equal(bsonSize({ n: 1, b: true, z: null, l: ['q'] }), 5 + (1 + 2 + 8) + (1 + 2 + 1) + (1 + 2) + (1 + 2 + (5 + 1 + 2 + 4 + 1 + 1)));
+  // A script full of quotes: JSON doubles its escapes, BSON keeps the text.
+  const script = JSON.stringify([[{ type: 'text', params: ['"'.repeat(1000)] }]]);
+  const project = { objects: [{ script }] };
+  assert.ok(JSON.stringify(project).length > 2 * script.length - 100);
+  assert.ok(bsonSize(project) < script.length + 100);
+});

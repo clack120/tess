@@ -65,8 +65,10 @@ test('local download fetches media, uses the native archive layout and preserves
       return String(url).includes('/thumb/') ? new Response(null, { status: 404 }) : new Response('untouched media');
     },
   });
+  // The CDN first; the origin only for what the CDN does not have.
   assert.deepEqual(calls, [
-    'https://playentry.org/uploads/aa/bb/image/aabbpicture.png',
+    'https://entry-cdn.pstatic.net/uploads/aa/bb/image/aabbpicture.png',
+    'https://entry-cdn.pstatic.net/uploads/aa/bb/thumb/aabbpicture.png',
     'https://playentry.org/uploads/aa/bb/thumb/aabbpicture.png',
   ]);
   const archive = await readFile(output);
@@ -112,4 +114,30 @@ test('a public project lookup sends only the anonymous CSRF cookie to Entry', as
   assert.deepEqual(payload.content.externalModules, []);
   assert.deepEqual(payload.content.externalModulesLite, []);
   assert.deepEqual(payload.content.learning, original.learning);
+});
+
+test('local download waits out a 429 and leaves out media the server no longer has', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'entry-download-test-'));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const output = path.join(folder, 'work.ent');
+  const pictures = [{ filename: 'aabbkept' }, { filename: 'ccddgone' }];
+  const content = { scenes: [], objects: [{ sprite: { pictures } }] };
+  let limited = false;
+  const missing: string[] = [];
+  await assembleEntryArchive(JSON.stringify({ content, name: '작품' }), output, {
+    missing,
+    fetch: async url => {
+      const href = String(url);
+      if (href.includes('/thumb/') || href.includes('ccddgone')) return new Response(null, { status: 404 });
+      if (!limited) {
+        limited = true;
+        return new Response(null, { status: 429, headers: { 'retry-after': '1' } });
+      }
+      return new Response('kept');
+    },
+  });
+  const entries = await readTar(await readFile(output));
+  assert.deepEqual(entries.map(entry => entry.name), ['temp/project.json', 'temp/aa/bb/image/aabbkept.png']);
+  assert.equal(missing.length, 1);
+  assert.match(missing[0]!, /ccddgone/);
 });

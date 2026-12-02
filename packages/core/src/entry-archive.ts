@@ -78,6 +78,7 @@ export async function* entryArchiveBytes(
   read: (id: number) => Promise<Blob | undefined>,
   progress?: (done: number, total: number) => void,
   mtime = Math.floor(Date.now() / 1000),
+  parallel = 6,
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
   const encoder = new TextEncoder();
   const block = 512;
@@ -150,7 +151,7 @@ export async function* entryArchiveBytes(
       job.catch(() => {});
       pending.set(entry.id, job);
     };
-    for (let index = 0; index < 6; index++) prefetch(index);
+    for (let index = 0; index < parallel; index++) prefetch(index);
     let done = 0;
     for (const { name, id } of ordered) {
       if (name === projectName) {
@@ -161,7 +162,7 @@ export async function* entryArchiveBytes(
         const blob = await pending.get(id);
         pending.delete(id);
         if (blob) yield* contents(name, blob);
-        prefetch(done + 6);
+        prefetch(done + parallel);
         progress?.(++done, names.length);
       }
     }

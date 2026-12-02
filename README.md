@@ -43,7 +43,7 @@ bun entropy run examples/all_blocks.etp --entry
 
 되돌리기 경고나 원본과의 차이가 있으면 왕복 검사는 실패합니다. 원본 대조와 소스 안정성은 실제 실행 동등성과 구분합니다.
 
-공개 작품은 `bun entropy download <작품 URL|ID> --server -o work.ent`로 받을 수 있습니다. `--local`을 지정하면 파일을 직접 조립합니다.
+공개 작품은 `bun entropy download <작품 URL|ID> -o work.ent`로 받습니다. 작품 JSON과 미디어를 받아 직접 조립하며, `--server`를 지정하면 엔트리 서버가 만든 파일을 받습니다. `.ent`를 엔트리에 올리는 `bun entropy upload`는 [확장 README](packages/extension/README.md)를 보세요.
 
 ## 실행기와 확장
 
