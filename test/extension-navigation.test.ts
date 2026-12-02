@@ -272,12 +272,14 @@ test('a player catches up cloud changes received while assets are still loading'
     const ASK_FIELD_STYLE='', CHART_WINDOW_STYLE='', EXTRAS_DIALOG_STYLE='';
     const setAssetCache=()=>{}, thumbUrl=()=>null, signedInUser=()=>null, speechServer='';
     const bridgeSaveStore=()=>null;
+    const cloudStatusMessage=state=>state==='offline'?'연결 끊김':state==='uncertain'?'서버 반영 여부 불명':'';
     const fetchWork=async()=>({name:'work',variables:[{id:'a',_id:'a',isRealTime:true}],objects:[]});
     const mountInspector=()=>({dispose(){},syncHost(){}});
     class CloudClient {
       constructor(){this.value=0;window.testCloud=this;}
       async connect(){} read(){return this.value;} write(){}
       setChangeListener(listener){this.listener=listener;}
+      setStatusListener(listener){this.statusListener=listener;listener('idle');}
       remote(value){this.value=value;this.listener?.('a');}
       dispose(){this.listener=null;}
     }
@@ -303,5 +305,12 @@ test('a player catches up cloud changes received while assets are still loading'
   for (let i = 0; i < 100 && w.document.querySelector('.entropy-start').hidden; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(w.document.querySelector('.entropy-start').hidden, false);
   assert.equal(w.testVm.value, 7, 'remote value is refreshed before the start button appears');
+  const notice = w.document.querySelector('.entropy-error.is-notice');
+  assert.equal(notice.hidden, true);
+  w.testCloud.statusListener('offline');
+  assert.equal(notice.hidden, false); assert.match(notice.textContent, /연결 끊김/);
+  w.testCloud.statusListener('uncertain'); assert.match(notice.textContent, /서버 반영 여부/);
+  w.testCloud.statusListener('disposed'); assert.equal(notice.hidden, true);
   w.testPlayer.dispose();
+  assert.equal(notice.isConnected, false);
 });

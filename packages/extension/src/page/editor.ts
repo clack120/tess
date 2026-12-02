@@ -1,5 +1,5 @@
 import type { EntropyHandle } from '../../../vm/src/web/boot.ts';
-import type { CloudClient } from './cloud.ts';
+import { cloudStatusMessage, type CloudClient } from './cloud.ts';
 import { withAssetUrls, type EntryWork } from './entry-project.ts';
 import { signedInUser } from './signed-in.ts';
 import { compactLargeProject, PROJECT_JSON_LIMIT } from './project-compact.ts';
@@ -28,6 +28,7 @@ interface Prepared {
   audioContext?: AudioContext;
   root: HTMLElement;
   status: HTMLElement;
+  cloudNotice: HTMLElement;
   controller: AbortController;
   handle?: EntropyHandle;
   cloud?: CloudClient;
@@ -217,6 +218,11 @@ function createPrepared(canvas: HTMLCanvasElement, entry: Editor): Prepared {
   status.setAttribute('role', 'status');
   Object.assign(status.style, { position: 'absolute', inset: '0', display: 'grid', placeItems: 'center', zIndex: '3' });
   root.append(status);
+  const cloudNotice = document.createElement('div');
+  cloudNotice.className = 'entropy-error is-notice';
+  cloudNotice.setAttribute('role', 'status');
+  cloudNotice.hidden = true;
+  root.append(cloudNotice);
   const fallbackMouseInput = document.querySelector<HTMLInputElement>('.entryMouseViewWorkspace_w > input');
   const mousePosition = () => {
     if (!active || prepared?.root !== root || !prepared.handle || attached !== entry || (window as any).Entry !== entry) return;
@@ -275,7 +281,7 @@ function createPrepared(canvas: HTMLCanvasElement, entry: Editor): Prepared {
     }
   }, 100);
   try { if (typeof AudioContext === 'function') audioContext = new AudioContext(); } catch {}
-  return { root, status, audioContext, controller: new AbortController(), source: '', requested: '', requestedWork: null,
+  return { root, status, cloudNotice, audioContext, controller: new AbortController(), source: '', requested: '', requestedWork: null,
     promise: Promise.resolve(),
     busy: false, svg: settings.svg, escape: settings.escape,
     cleanup() {
@@ -330,6 +336,10 @@ async function prepare(entry: Editor, snapshot: EditorSnapshot): Promise<void> {
         current.cloud?.dispose();
         current.cloud = new CloudClient(id, document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '',
           work.variables ?? [], ids, ids, mongo);
+        current.cloud.setStatusListener?.(state => {
+          current.cloudNotice.textContent = cloudStatusMessage(state);
+          current.cloudNotice.hidden = !current.cloudNotice.textContent;
+        });
         current.cloudSource = cloudSource;
         traceEditor('cloud');
         await current.cloud.connect();

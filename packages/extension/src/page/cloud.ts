@@ -1,14 +1,35 @@
 import type { RealtimeOperation, VariableStore } from '../../../vm/src/runtime/engine.ts';
 import type { VariableValue } from '../../../vm/src/runtime/model.ts';
 
+export type CloudStatus = 'idle' | 'connected' | 'offline' | 'uncertain' | 'disposed';
+
+export function cloudStatusMessage(status: CloudStatus): string {
+  if (status === 'uncertain') return '실시간 데이터 연결이 끊겼습니다. 일부 변경의 서버 반영 여부를 확인할 수 없습니다.';
+  if (status === 'offline') return '실시간 데이터 연결이 끊겨 변경 사항이 동기화되지 않습니다.';
+  return '';
+}
+
 export class CloudClient implements VariableStore {
   private ws: WebSocket | null = null;
+  private status: CloudStatus = 'idle';
+  private statusListener?: (status: CloudStatus) => void;
+  private forgottenAcknowledgements = false;
+
+  setStatusListener(listener: (status: CloudStatus) => void): void {
+    this.statusListener = listener;
+    try { listener(this.status); } catch { /* A UI observer cannot interrupt cloud operations. */ }
+  }
+  private setStatus(status: CloudStatus): void {
+    this.status = status;
+    try { this.statusListener?.(status); } catch { /* A UI observer cannot interrupt cloud operations. */ }
+  }
   private connectTask: Promise<void> | null = null;
   private pingTimer: number = 0;
   private msgId: number = 0;
   private readonly acknowledgements = new Map<number, { apply: boolean; resolve: () => void; reject: (error: Error) => void }>();
   private readonly legacyAcknowledgements = new Set<number>();
   private clearSequence?: () => void;
+  private uncertainSequence?: () => boolean;
   private readonly projectId: string;
   private values = new Map<string, any>();
   private onRemoteChange?: (id?: string) => void;
@@ -74,6 +95,7 @@ export class CloudClient implements VariableStore {
       let gapTimer: ReturnType<typeof setTimeout> | undefined;
       const held = new Map<number, any>();
       const liveHeld = new Map<number, { action: any; apply: boolean; done: () => void; abort: () => void }>();
+      this.uncertainSequence = () => [...liveHeld.values()].some(entry => entry.done !== entry.abort);
       this.clearSequence = () => {
         clearTimeout(gapTimer);
         for (const entry of liveHeld.values()) entry.abort();
@@ -88,6 +110,8 @@ export class CloudClient implements VariableStore {
         clearTimeout(gapTimer);
         pending = null;
         this.controller.signal.removeEventListener('abort', aborted);
+        if (ready) this.setStatus('connected');
+        else if (!this.controller.signal.aborted && this.status !== 'uncertain') this.setStatus('offline');
         if (!ready) {
           this.rejectAcknowledgements();
           request.abort();
@@ -145,7 +169,7 @@ export class CloudClient implements VariableStore {
           return;
         }
         finish(true);
-        if (offline) this.dispose();
+        if (offline) { this.setStatus('offline'); this.dispose(); }
       };
       const welcome = (payload: any) => {
         if (welcomed || settled) return;
@@ -192,6 +216,8 @@ export class CloudClient implements VariableStore {
       };
       const disconnected = () => {
         if (this.ws !== socket) return;
+        const uncertain = this.forgottenAcknowledgements || this.acknowledgements.size > 0 || this.legacyAcknowledgements.size > 0 || [...liveHeld.values()].some(entry => entry.done !== entry.abort);
+        this.setStatus(uncertain ? 'uncertain' : 'offline');
         clearInterval(this.pingTimer);
         this.clearSequence?.();
         this.clearSequence = undefined;
@@ -304,6 +330,7 @@ export class CloudClient implements VariableStore {
                     } else if (arr[0] === 'check') {
                       if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('42' + JSON.stringify(['imAlive', arr[1]]));
                     } else if (arr[0] === 'changeMode' && arr[1] === 'offline') {
+                      this.setStatus(this.acknowledgements.size || this.legacyAcknowledgements.size || this.forgottenAcknowledgements || this.uncertainSequence?.() ? 'uncertain' : 'offline');
                       finish(false);
                       this.dispose();
                     } else if (arr[0] === 'blocked') {
@@ -559,7 +586,7 @@ export class CloudClient implements VariableStore {
       const id = this.msgId++;
       // Legacy writes already update the local cache. Their ACK advances the
       // shared server sequence without applying that optimistic change again.
-      if (this.legacyAcknowledgements.size >= 4096) this.legacyAcknowledgements.delete(this.legacyAcknowledgements.values().next().value!);
+      if (this.legacyAcknowledgements.size >= 4096) { this.forgottenAcknowledgements = true; this.legacyAcknowledgements.delete(this.legacyAcknowledgements.values().next().value!); }
       this.legacyAcknowledgements.add(id);
       const payload = '42' + id + JSON.stringify(["action", {
         ...(_id ? { _id } : {}),
@@ -580,11 +607,14 @@ export class CloudClient implements VariableStore {
 
   dispose() {
     this.controller.abort();
+    if (this.status === 'connected' || this.status === 'idle') this.setStatus(this.acknowledgements.size || this.legacyAcknowledgements.size || this.forgottenAcknowledgements || this.uncertainSequence?.() ? 'uncertain' : 'disposed');
     clearInterval(this.pingTimer);
     this.clearSequence?.();
     this.clearSequence = undefined;
     this.rejectAcknowledgements();
     this.onRemoteChange = undefined;
+    this.statusListener = undefined;
+    this.uncertainSequence = undefined;
     if (this.ws) {
       this.ws.onmessage = null;
       this.ws.onclose = null;

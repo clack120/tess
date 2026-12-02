@@ -7,6 +7,7 @@ import { compactLargeProject, PROJECT_JSON_LIMIT } from '../packages/extension/s
 import { beginLiveEditing } from '../packages/extension/src/page/editor-live.ts';
 import { loadYield } from '../packages/vm/src/web/load-yield.ts';
 import { exportNativeProject } from '../packages/extension/src/page/native-project.ts';
+import { cloudStatusMessage } from '../packages/extension/src/page/cloud.ts';
 
 const test = 'Bun' in globalThis ? nodeTest.skip : nodeTest;
 
@@ -53,6 +54,7 @@ async function setup(t: any, delay = false) {
       { ...picture, fileurl: 'normalized' })) },
   })) });
   w.signedInUser = () => null;
+  w.cloudStatusMessage = cloudStatusMessage;
   w.speechServer = () => "";
   w.compactLargeProject = compactLargeProject;
   w.PROJECT_JSON_LIMIT = PROJECT_JSON_LIMIT;
@@ -78,7 +80,8 @@ async function setup(t: any, delay = false) {
     return { CloudClient: class {
       id: number;
       pending: Array<(error: Error) => void> = [];
-      constructor() { this.id = ++cloudClients; }
+      constructor() { this.id = ++cloudClients; w.testCloud = this; }
+      setStatusListener(listener: (state: string) => void) { w.emitCloudStatus = listener; listener('idle'); }
       async connect() { cloudConnects++; }
       applyRealtime(key: string, operation: unknown) {
         cloudOps.push({ client: this.id, key, operation });
@@ -567,4 +570,19 @@ test('local export bypasses server compaction and keeps temporary code isolated 
   const release = s.holdStop(), stop = s.engine.toggleStop();
   assert.equal((await s.w.readLocalProject()).objects[0].script, undefined);
   release(); await stop;
+});
+
+
+test('editor shows cloud connection status and removes it on cleanup', async t => {
+  const s = await setup(t);
+  s.engine.toggleRun(); await s.settle();
+  const notice = s.w.document.querySelector('.entropy-error.is-notice');
+  assert.ok(notice); assert.equal(notice.hidden, true);
+  s.w.emitCloudStatus('uncertain');
+  assert.equal(notice.hidden, false); assert.match(notice.textContent, /서버 반영 여부/);
+  s.w.emitCloudStatus('offline');
+  assert.match(notice.textContent, /동기화되지 않습니다/);
+  s.w.emitCloudStatus('disposed'); assert.equal(notice.hidden, true);
+  s.configure(false); await s.settle();
+  assert.equal(notice.isConnected, false);
 });

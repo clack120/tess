@@ -6,7 +6,7 @@ import { setAssetCache } from "../../../vm/src/web/fetch-retry.ts";
 import { EXTRAS_DIALOG_STYLE } from "../../../vm/src/web/extras.ts";
 import { fetchWork, thumbUrl } from "./entry-project.ts";
 import { bridgeSaveStore } from "./save-bridge.ts";
-import { CloudClient } from "./cloud.ts";
+import { CloudClient, cloudStatusMessage } from "./cloud.ts";
 import { speechServer } from "./speech-server.ts";
 import { mountInspector } from "../../../vm/src/web/inspector.ts";
 
@@ -219,6 +219,9 @@ export function mountPlayer(
 
   const errorBox = el("div", "entropy-error", root);
   errorBox.hidden = true;
+  const cloudNotice = el("div", "entropy-error is-notice", root);
+  cloudNotice.setAttribute("role", "status");
+  cloudNotice.hidden = true;
 
   let handle: EntropyHandle | null = null;
   let cloudStore: CloudClient | null = null;
@@ -355,6 +358,10 @@ export function mountPlayer(
     const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
     const cloud = new CloudClient(projectId, csrfToken, work.variables ?? [], entropyIdToEntryId, entryIdToEntropyId, variableMongoIds);
     cloudStore = cloud;
+    cloud.setStatusListener?.((state) => {
+      cloudNotice.textContent = cloudStatusMessage(state);
+      cloudNotice.hidden = !cloudNotice.textContent;
+    });
     await cloud.connect();
     if (disposed) return;
 
