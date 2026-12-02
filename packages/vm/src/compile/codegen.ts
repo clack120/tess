@@ -21,7 +21,7 @@ export interface CompileInput {
   svmTraining?: boolean;
   objects: Array<{ id: string; scene?: string; script: string | RawBlock[][] }>;
   // sharedList marks lists no object owns; generated code then reads them without an entity lookup.
-  variables: Array<{ id: string; variableType?: string; sharedList?: boolean }>;
+  variables: Array<{ id: string; variableType?: string; sharedList?: boolean; realtime?: boolean }>;
   functions: FunctionEntry[];
   scenes: Array<{ id: string }>;
   messages: Array<{ id: string }>;
@@ -650,24 +650,25 @@ export class Codegen {
         return line(`${this.input.liveEditing ? 'ctx.entity = ' : ''}e = O.entityOf(${this.field(p[0])}) || e;`);
 
       case 'set_variable':
-        return line(`O.setVariable(e, ${this.varRef(p[0])}, ${this.raw(p[1])});`);
+        return line(`${this.realtime(p[0]) ? 'yield* O.waitRealtime(' : ''}O.setVariable(e, ${this.varRef(p[0])}, ${this.raw(p[1])}${this.realtime(p[0]) ? ', true' : ''})${this.realtime(p[0]) ? ')' : ''};`);
       case 'change_variable':
-        return line(`O.changeVariable(e, ${this.varRef(p[0])}, ${this.raw(p[1])});`);
+        return line(`${this.realtime(p[0]) ? 'yield* O.waitRealtime(' : ''}O.changeVariable(e, ${this.varRef(p[0])}, ${this.raw(p[1])}${this.realtime(p[0]) ? ', true' : ''})${this.realtime(p[0]) ? ')' : ''};`);
       case 'show_variable':
         return line(`O.showVariable(e, ${this.varRef(p[0])}, true);`);
       case 'hide_variable':
         return line(`O.showVariable(e, ${this.varRef(p[0])}, false);`);
       case 'add_value_to_list':
-        return line(`O.listAppend(e, ${this.varRef(p[1])}, ${this.raw(p[0])});`);
+        return line(`${this.realtime(p[1]) ? 'yield* O.waitRealtime(' : ''}O.listAppend(e, ${this.varRef(p[1])}, ${this.raw(p[0])}${this.realtime(p[1]) ? ', true' : ''})${this.realtime(p[1]) ? ')' : ''};`);
       case 'remove_value_from_list':
-        return line(`O.listRemove(e, ${this.varRef(p[1])}, ${this.numeral(p[0])});`);
+        return line(`${this.realtime(p[1]) ? 'yield* O.waitRealtime(' : ''}O.listRemove(e, ${this.varRef(p[1])}, ${this.numeral(p[0])}${this.realtime(p[1]) ? ', true' : ''})${this.realtime(p[1]) ? ')' : ''};`);
       case 'insert_value_to_list':
         // Entry evaluates DATA before INDEX, including calls that yield or fail.
-        return line(`{ const data = ${this.raw(p[0])}; const index = ${this.numeral(p[2])}; ${this.marker(block)}O.listInsert(e, ${this.varRef(p[1])}, index, data); }`);
+        return line(`{ const data = ${this.raw(p[0])}; const index = ${this.numeral(p[2])}; ${this.marker(block)}${this.realtime(p[1]) ? 'yield* O.waitRealtime(' : ''}O.listInsert(e, ${this.varRef(p[1])}, index, data${this.realtime(p[1]) ? ', true' : ''})${this.realtime(p[1]) ? ')' : ''}; }`);
       case 'change_value_list_index': {
         const list = this.sharedList(p[0]);
-        return line(list ? `O.listSet(${list}, ${this.numeral(p[1])}, ${this.raw(p[2])});`
-          : `O.listReplace(e, ${this.varRef(p[0])}, ${this.numeral(p[1])}, ${this.raw(p[2])});`);
+        const call = list ? `O.listSet(${list}, ${this.numeral(p[1])}, ${this.raw(p[2])}${this.realtime(p[0]) ? ', true' : ''})`
+          : `O.listReplace(e, ${this.varRef(p[0])}, ${this.numeral(p[1])}, ${this.raw(p[2])}${this.realtime(p[0]) ? ', true' : ''})`;
+        return line(this.realtime(p[0]) ? `yield* O.waitRealtime(${call});` : `${call};`);
       }
       case 'show_list':
         return line(`O.showList(${this.varRef(p[0])}, true);`);
@@ -1041,6 +1042,11 @@ export class Codegen {
   private sharedList(param: unknown): string | null {
     const index = this.varIndex.get(text(param));
     return index !== undefined && this.input.variables[index]!.sharedList ? `V[${index}]` : null;
+  }
+
+  private realtime(param: unknown): boolean {
+    const index = this.varIndex.get(text(param));
+    return index !== undefined && !!this.input.variables[index]!.realtime;
   }
 
   private tableRef(param: unknown): string {

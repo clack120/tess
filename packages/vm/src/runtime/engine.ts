@@ -148,7 +148,7 @@ function sameCompileInput(left: CompileInput, right: CompileInput): boolean {
     && left.svmTraining === right.svmTraining && sameItems(left.objects, right.objects,
     (a, b) => a.id === b.id && a.scene === b.scene && a.script === b.script)
     && sameItems(left.variables, right.variables,
-      (a, b) => a.id === b.id && a.variableType === b.variableType && a.sharedList === b.sharedList)
+      (a, b) => a.id === b.id && a.variableType === b.variableType && a.sharedList === b.sharedList && a.realtime === b.realtime)
     && sameItems(left.functions, right.functions, (a, b) => a.id === b.id && a.type === b.type
       && a.content === b.content && sameItems(a.localVariables, b.localVariables,
         (x, y) => x.id === y.id && x.name === y.name && x.value === y.value))
@@ -259,7 +259,16 @@ export interface VideoInput {
 export interface VariableStore {
   read(key: string): string | number | boolean | Array<{ data: string | number | boolean }> | undefined;
   write(key: string, value: string | number | boolean | Array<{ data: string | number | boolean }>): void;
+  /** Optional Entry real-time operation. Ordinary persistent stores stay synchronous. */
+  applyRealtime?(key: string, operation: RealtimeOperation): Promise<void>;
+  canApplyRealtime?(key: string): boolean;
 }
+
+export type RealtimeOperation =
+  | { type: 'set'; value: string | number | boolean; variableType?: 'variable' | 'slide' }
+  | { type: 'append'; data: string | number | boolean }
+  | { type: 'insert' | 'replace'; index: number; data: string | number | boolean }
+  | { type: 'delete'; index: number };
 
 export interface VmError {
   message: string;
@@ -413,6 +422,25 @@ export class Vm implements Project {
   private storedVars: Variable[] = [];
   // Skip unchanged stored values on the next write.
   private readonly written = new Map<string, string>();
+  private readonly realtimeGuards = new WeakMap<Variable, { pending: number; revision: number; value: unknown; dirty: boolean }>();
+
+  private realtimeGuardValue(variable: Variable): unknown {
+    return variable.isList ? JSON.stringify(variable.array.map(item => ({ data: item.data }))) : variable.value;
+  }
+
+  private realtimeGuardChanged(variable: Variable): boolean {
+    const guard = this.realtimeGuards.get(variable);
+    if (!guard) return false;
+    if (variable.revision !== guard.revision || !Object.is(this.realtimeGuardValue(variable), guard.value)) guard.dirty = true;
+    return guard.dirty;
+  }
+
+  private realtimeGuardUpdated(variable: Variable): void {
+    const guard = this.realtimeGuards.get(variable);
+    if (!guard || guard.dirty) return;
+    guard.revision = variable.revision;
+    guard.value = this.realtimeGuardValue(variable);
+  }
   private lastStoreFlush = 0;
   unknownBlocks = new Map<string, number>();
   // A null key set means the work may read any key.
@@ -681,7 +709,7 @@ export class Vm implements Project {
     const input: CompileInput = { liveEditing: this.liveCode !== null, clusterTraining: this.clusterLearning !== null, numberTraining: this.numberLearning !== null,
       decisionTreeTraining: this.decisionTreeLearning !== null, svmTraining: this.learningType === 'svm' && this.learningActive,
       regressionTraining: this.learningType === 'regression' && this.learningActive, logisticTraining: this.learningType === 'logisticRegression' && this.learningActive, objects, functions,
-      variables: this.variables.map(variable => ({ id: variable.id, sharedList: variable.isList && !variable.objectId })),
+      variables: this.variables.map(variable => ({ id: variable.id, sharedList: variable.isList && !variable.objectId, realtime: variable.isRealTime })),
       scenes: this.scenes, messages: this.messages, tables: this.tables };
     this.objectScripts = nextObjectScripts;
     this.functionScripts = nextFunctionScripts;
@@ -1019,7 +1047,7 @@ export class Vm implements Project {
         scene: String(raw.scene ?? this.targetOf(String(raw.id))?.sceneId ?? this.currentSceneId),
         script: parseScript(raw.script as string | RawBlock[][]),
       })),
-      variables: this.variables.map((variable) => ({ id: variable.id, sharedList: variable.isList && !variable.objectId })),
+      variables: this.variables.map((variable) => ({ id: variable.id, sharedList: variable.isList && !variable.objectId, realtime: variable.isRealTime })),
       functions: project.functions.map((fn) => ({
         id: String(fn.id),
         type: String(fn.type ?? 'normal'),
@@ -1099,6 +1127,13 @@ export class Vm implements Project {
     }
     for (const variable of this.storedVars) {
       if (id !== undefined && variable.id !== id) continue;
+      if (this.realtimeGuardChanged(variable)) continue;
+      // An external action must not discard a local edit that has not yet
+      // reached the store. It will be flushed by the existing save path.
+      if (id !== undefined && this.written.has(id)) {
+        const current = variable.isList ? variable.array.map(item => ({ data: item.data })) : variable.value;
+        if (JSON.stringify(current) !== this.written.get(id)) continue;
+      }
       const saved = this.store.read(variable.id);
       if (saved === undefined) {
         continue;
@@ -1109,8 +1144,60 @@ export class Vm implements Project {
       } else if (!variable.isList && !Array.isArray(saved)) {
         variable.value = saved;
       }
-      this.written.set(variable.id, JSON.stringify(saved));
+      this.written.set(variable.id, JSON.stringify(Array.isArray(saved) ? saved.map(item => ({ data: item.data })) : saved));
+      this.realtimeGuardUpdated(variable);
     }
+  }
+
+  applyRealtime(variable: Variable, operation: RealtimeOperation): Promise<void> | undefined {
+    if (!variable.isRealTime || !this.store?.applyRealtime || this.store.canApplyRealtime?.(variable.id) === false) return undefined;
+    const store = this.store;
+    if (operation.type === 'set' && variable.isSlide) {
+      // Entry's slider updates its local fallback before asking the cloud.
+      const value = Number(operation.value);
+      const limited = value < variable.minValue ? variable.minValue : value > variable.maxValue ? variable.maxValue : value;
+      variable.value = limited;
+      operation = { ...operation, value: limited, variableType: 'slide' };
+    }
+    const root = this.variables.find(item => item.id === variable.id);
+    const guarded = root && root !== variable ? [variable, root] : [variable];
+    for (const item of guarded) {
+      const guard = this.realtimeGuards.get(item);
+      if (guard) {
+        this.realtimeGuardChanged(item);
+        guard.pending++;
+      } else this.realtimeGuards.set(item, { pending: 1, revision: item.revision, value: this.realtimeGuardValue(item), dirty: false });
+    }
+    const release = () => {
+      for (const item of guarded) {
+        const guard = this.realtimeGuards.get(item);
+        if (guard && --guard.pending === 0) this.realtimeGuards.delete(item);
+      }
+    };
+    let pending: Promise<void>;
+    try { pending = store.applyRealtime!(variable.id, operation); }
+    catch (error) { release(); throw error; }
+    return pending.then(() => {
+      if (this.store === store && (!root || this.variables.includes(root))) {
+        this.readStore(variable.id);
+        // Entry's setter keeps the requested local fallback even when the
+        // server rejects the action; its getter prefers a truthy cloud value.
+        if (operation.type === 'set' && !this.realtimeGuardChanged(variable)) {
+          if (variable.isSlide) {
+            variable.value = operation.value;
+            variable.touch();
+            variable.onWrite?.();
+          } else variable.setValue(operation.value);
+          if (this.variables.includes(variable)) this.written.set(variable.id, JSON.stringify(operation.value));
+          this.realtimeGuardUpdated(variable);
+        }
+      }
+    }).finally(release);
+  }
+
+  realtimeValue(variable: Variable): ReturnType<VariableStore['read']> {
+    return variable.isRealTime && this.store?.applyRealtime && this.store.canApplyRealtime?.(variable.id) !== false
+      ? this.store.read(variable.id) : undefined;
   }
 
   // Save changed shared values periodically and once more when stopping.
@@ -1119,6 +1206,9 @@ export class Vm implements Project {
       return;
     }
     for (const variable of this.storedVars) {
+      // A later local edit must not be sent optimistically ahead of an older
+      // server operation that can still overwrite the store cache.
+      if (this.realtimeGuardChanged(variable)) continue;
       const value = variable.isList
         ? variable.array.map((item) => ({ data: item.data }))
         : variable.value;

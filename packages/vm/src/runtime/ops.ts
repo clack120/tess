@@ -197,6 +197,10 @@ export function createOps(vm: Vm) {
     if (!list?.isList) {
       throw new RuntimeBlockError('리스트를 찾을 수 없습니다', blockType, { list: list?.name ?? index }, 'missing_list');
     }
+    if (entity.isClone && list.isRealTime) {
+      const saved = vm.realtimeValue(list);
+      if (Array.isArray(saved)) list.array = saved.map(item => ({ data: item.data }));
+    }
     return list;
   }
 
@@ -758,11 +762,20 @@ export function createOps(vm: Vm) {
     },
 
     getVariable(entity: Entity, index: number): string | number | boolean {
-      return requireVariable(entity, index, 'get_variable').getValue();
+      const target = requireVariable(entity, index, 'get_variable');
+      if (target.isRealTime) {
+        const saved = vm.realtimeValue(target);
+        if (!Array.isArray(saved) && saved) return saved;
+      }
+      return target.getValue();
     },
 
-    setVariable(entity: Entity, index: number, value: unknown): void {
-      requireVariable(entity, index, 'set_variable').setValue(value as string | number);
+    setVariable(entity: Entity, index: number, value: unknown, realtime = false): Promise<void> | undefined {
+      const target = requireVariable(entity, index, 'set_variable');
+      const pending = realtime ? vm.applyRealtime(target, { type: 'set', value: value as string | number | boolean }) : undefined;
+      if (pending) return pending;
+      target.setValue(value as string | number);
+      return undefined;
     },
 
     setLocalVariable(locals: Record<string, unknown>, id: string, value: unknown): void {
@@ -773,32 +786,42 @@ export function createOps(vm: Vm) {
     },
 
     // Add numeric values and concatenate other values, matching Entry.
-    changeVariable(entity: Entity, index: number, value: unknown): void {
+    changeVariable(entity: Entity, index: number, value: unknown, realtime = false): Promise<void> | undefined {
       if (value === false) {
         throw new RuntimeBlockError('변수 증가량으로 판단값 false를 사용할 수 없습니다 (숫자 0은 허용됩니다)',
           'change_variable', { variable: variable(entity, index)?.name ?? index, increment: value }, 'invalid_increment');
       }
       const target = requireVariable(entity, index, 'change_variable');
-      const current = target.getValue();
+      const saved = target.isRealTime ? vm.realtimeValue(target) : undefined;
+      const current = !Array.isArray(saved) && saved ? saved : target.getValue();
       // Integers below 2 ** 53 have no decimal places, and toFixed(0) prints them exactly like String does.
-      if (typeof value === 'number' && Number.isSafeInteger(value)) {
+      if (typeof value === 'number' && Number.isSafeInteger(value) &&
+          (!target.isRealTime || !saved || target.isNumber())) {
         let base = NaN;
         if (typeof current === 'number') base = current;
         else if (typeof current === 'string' && current.indexOf('.') === -1 && cast.isNumber(current)) base = Number(current);
         const sum = value + base;
         if (Number.isSafeInteger(base) && Number.isSafeInteger(sum)) {
-          target.setValue(String(sum));
-          return;
+          const result = String(sum);
+          const pending = realtime ? vm.applyRealtime(target, { type: 'set', value: result }) : undefined;
+          if (pending) return pending;
+          target.setValue(result); return undefined;
         }
       }
       if (cast.isNumber(value) && target.isNumber()) {
         // Keep toFixed results as text because their decimal formatting affects later changes.
         const increment = cast.parseNumber(value) as string | number;
         const places = maxFloatPoint([increment, current as string | number]);
-        target.setValue(cast.addNum(Number(increment), Number(current)).toFixed(places));
-        return;
+        const result = cast.addNum(Number(increment), Number(current)).toFixed(places);
+        const pending = realtime ? vm.applyRealtime(target, { type: 'set', value: result }) : undefined;
+        if (pending) return pending;
+        target.setValue(result); return undefined;
       }
-      target.setValue(`${current}${value}`);
+      const result = `${current}${value}`;
+      const pending = realtime ? vm.applyRealtime(target, { type: 'set', value: result }) : undefined;
+      if (pending) return pending;
+      target.setValue(result);
+      return undefined;
     },
 
     showVariable(entity: Entity, index: number, visible: boolean): void {
@@ -845,44 +868,67 @@ export function createOps(vm: Vm) {
       return false;
     },
 
-    listAppend(entity: Entity, index: number, value: unknown): void {
+    listAppend(entity: Entity, index: number, value: unknown, realtime = false): Promise<void> | undefined {
       const list = listVariable(entity, index, 'add_value_to_list');
+      const pending = realtime ? vm.applyRealtime(list, { type: 'append', data: value as string | number | boolean }) : undefined;
+      if (pending) return pending;
       list.array.push({ data: value as string | number });
       if (!list.isRealTime && list.array.length > ENTRY_LIST_MAX_LENGTH) list.array.splice(0, list.array.length - ENTRY_LIST_MAX_LENGTH);
       list.touch();
+      return undefined;
     },
 
-    listRemove(entity: Entity, index: number, raw: unknown): void {
+    listRemove(entity: Entity, index: number, raw: unknown, realtime = false): Promise<void> | undefined {
       const list = listVariable(entity, index, 'remove_value_from_list');
       if (!cast.isNumber(raw) || Number(raw) > list.array.length) {
         listError('remove_value_from_list', list, { index: raw });
       }
+      const pending = realtime ? vm.applyRealtime(list, { type: 'delete', index: Number(raw) - 1 }) : undefined;
+      if (pending) return pending;
       // Entry passes zero, negative, and fractional indices through to Array.splice.
       list.array.splice(Number(raw) - 1, 1);
       list.touch();
+      return undefined;
     },
 
-    listInsert(entity: Entity, index: number, raw: unknown, value: unknown): void {
+    listInsert(entity: Entity, index: number, raw: unknown, value: unknown, realtime = false): Promise<void> | undefined {
       const list = listVariable(entity, index, 'insert_value_to_list');
       if (!cast.isNumber(raw) || Number(raw) === 0 || Number(raw) > list.array.length + 1) {
         listError('insert_value_to_list', list, { index: raw, value });
       }
+      const pending = realtime ? vm.applyRealtime(list, { type: 'insert', index: Number(raw) - 1, data: value as string | number | boolean }) : undefined;
+      if (pending) return pending;
       list.array.splice(Number(raw) - 1, 0, { data: value as string | number });
       if (!list.isRealTime && list.array.length > ENTRY_LIST_MAX_LENGTH) list.array.splice(0, list.array.length - ENTRY_LIST_MAX_LENGTH);
       list.touch();
+      return undefined;
     },
 
-    listReplace(entity: Entity, index: number, raw: unknown, value: unknown): void {
-      ops.listSet(listVariable(entity, index, 'change_value_list_index'), raw, value);
+    listReplace(entity: Entity, index: number, raw: unknown, value: unknown, realtime = false): Promise<void> | undefined {
+      return ops.listSet(listVariable(entity, index, 'change_value_list_index'), raw, value, realtime);
     },
 
-    listSet(list: Variable, raw: unknown, value: unknown): void {
+    listSet(list: Variable, raw: unknown, value: unknown, realtime = false): Promise<void> | undefined {
       const at = cast.isNumber(raw) ? Number(raw) : NaN;
       if (!Number.isInteger(at) || at < 1 || at > list.array.length || !list.array[at - 1]) {
         listError('change_value_list_index', list, { index: raw, value });
       }
+      const pending = realtime ? vm.applyRealtime(list, { type: 'replace', index: at - 1, data: value as string | number | boolean }) : undefined;
+      if (pending) return pending;
       list.array[at - 1]!.data = value as string | number;
       list.touchItem(at - 1);
+      return undefined;
+    },
+
+    *waitRealtime(pending: Promise<void> | undefined) {
+      if (!pending) return;
+      let finished = false;
+      let failed = false;
+      let failure: unknown;
+      const tracked = pending.then(() => { finished = true; }, error => { failure = error; failed = true; finished = true; });
+      vm.trackExecutorPromise(tracked);
+      while (!finished) yield 1;
+      if (failed) throw failure;
     },
 
     *askAndWait(entity: Entity, getMessage: () => Generator<any, unknown, any>) {

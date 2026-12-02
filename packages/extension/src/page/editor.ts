@@ -345,7 +345,18 @@ async function prepare(entry: Editor, snapshot: EditorSnapshot): Promise<void> {
           audioContext: current.audioContext,
           container: current.root, autoStart: false, keyTarget: current.root, boost: true,
           svg: current.svg, get cacheAssets() { return settings.cache; }, grabEscape: current.escape,
-          store: { read: key => current.cloud?.read(key), write: (key, value) => current.cloud?.write(key, value) },
+          store: {
+            read: key => current.cloud?.read(key),
+            write: (key, value) => current.cloud?.write(key, value),
+            get applyRealtime() {
+              const cloud = current.cloud;
+              return cloud?.applyRealtime?.bind(cloud);
+            },
+            get canApplyRealtime() {
+              const cloud = current.cloud;
+              return cloud?.canApplyRealtime?.bind(cloud);
+            },
+          },
           saveStore: bridgeSaveStore(id, document.title), user: signedInUser(), speechServer,
           tableColumnName: (window as any).Lang?.DataAnalytics?.new_attribute,
           readAudioBuffer(sound) {

@@ -17,6 +17,7 @@ async function setup(t: any, delay = false) {
   t.after(() => w.close());
   let nativeTicks = 0, starts = 0, stops = 0, exports = 0;
   let cloudClients = 0, cloudConnects = 0, cloudDisposals = 0;
+  const cloudOps: Array<{ client: number; key: string; operation: unknown }> = [];
   let audioResumes = 0, audioCloses = 0;
   let stopGate: Promise<void> | undefined;
   w.AudioContext = class {
@@ -75,9 +76,15 @@ async function setup(t: any, delay = false) {
     if (specifier.endsWith('player.ts')) return { ensureStageStyle() {} };
     if (specifier.endsWith('save-bridge.ts')) return { bridgeSaveStore() { return {}; } };
     return { CloudClient: class {
-      constructor() { cloudClients++; }
+      id: number;
+      pending: Array<(error: Error) => void> = [];
+      constructor() { this.id = ++cloudClients; }
       async connect() { cloudConnects++; }
-      dispose() { cloudDisposals++; }
+      applyRealtime(key: string, operation: unknown) {
+        cloudOps.push({ client: this.id, key, operation });
+        return new Promise<void>((_resolve, reject) => this.pending.push(reject));
+      }
+      dispose() { cloudDisposals++; for (const reject of this.pending.splice(0)) reject(new Error('cloud disposed')); }
       setChangeListener() {}
     } };
   };
@@ -88,7 +95,7 @@ async function setup(t: any, delay = false) {
   const configure = (enabled: boolean, cache = true) => w.dispatchEvent(new w.MessageEvent('message',
     { source: w, data: { __entropy: 'editor-settings', enabled, cache, svg: true, escape: true } }));
   configure(true); await settle();
-  return { w, engine, work, boots, handles, reloads, settle, configure, release, originalRun, originalTick,
+  return { w, engine, work, boots, handles, reloads, cloudOps, settle, configure, release, originalRun, originalTick,
     holdStop: () => { let release!: () => void; stopGate = new Promise<void>(resolve => { release = resolve; }); return release; },
     change: () => { for (const listener of changeListeners) listener(); },
     counts: () => ({ nativeTicks, starts, stops, exports, cloudClients, cloudConnects, cloudDisposals, audioResumes, audioCloses }) };
@@ -338,6 +345,26 @@ test('ordinary editor changes keep the same cloud connection', async t => {
   assert.equal(s.reloads.length, 1);
   assert.equal(s.counts().cloudClients, 1);
   assert.equal(s.counts().cloudConnects, 1);
+});
+
+test('editor realtime store follows the active cloud client across reload', async t => {
+  const s = await setup(t);
+  Object.assign(s.work.variables[0], { _id: 'first', isRealTime: true, variableType: 'variable' });
+  s.engine.toggleRun(); await s.settle();
+  const store = s.boots[0].store;
+  const pending = store.applyRealtime('score', { type: 'set', value: 5 });
+  const rejected = assert.rejects(pending, /cloud disposed/);
+  assert.equal(s.cloudOps[0]!.client, 1);
+  await s.engine.toggleStop();
+  Object.assign(s.work.variables[0], { _id: 'second' });
+  s.change(); s.engine.toggleRun(); await s.settle();
+  await rejected;
+  assert.equal(s.reloads.length, 1);
+  const current = store.applyRealtime('score', { type: 'set', value: 6 });
+  assert.equal(s.cloudOps[1]!.client, 2);
+  const currentRejected = assert.rejects(current, /cloud disposed/);
+  s.configure(false); await s.settle();
+  await currentRejected;
 });
 
 test('moving blocks on the board keeps the prepared runner, while code edits reload it', async t => {

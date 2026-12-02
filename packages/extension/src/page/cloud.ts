@@ -1,4 +1,4 @@
-import type { VariableStore } from '../../../vm/src/runtime/engine.ts';
+import type { RealtimeOperation, VariableStore } from '../../../vm/src/runtime/engine.ts';
 import type { VariableValue } from '../../../vm/src/runtime/model.ts';
 
 export class CloudClient implements VariableStore {
@@ -6,6 +6,9 @@ export class CloudClient implements VariableStore {
   private connectTask: Promise<void> | null = null;
   private pingTimer: number = 0;
   private msgId: number = 0;
+  private readonly acknowledgements = new Map<number, { apply: boolean; resolve: () => void; reject: (error: Error) => void }>();
+  private readonly legacyAcknowledgements = new Set<number>();
+  private clearSequence?: () => void;
   private readonly projectId: string;
   private values = new Map<string, any>();
   private onRemoteChange?: (id?: string) => void;
@@ -65,12 +68,17 @@ export class CloudClient implements VariableStore {
       // Entry queues broadcasts until the initial snapshot is installed.
       let pending: any[] | null = [];
       let snapshotSequence = 0;
-      let welcomeSequence = 0;
       let snapshotSequences: Record<string, number> = {};
       let welcomed = false;
       let offline = false;
       let gapTimer: ReturnType<typeof setTimeout> | undefined;
       const held = new Map<number, any>();
+      const liveHeld = new Map<number, { action: any; apply: boolean; done: () => void; abort: () => void }>();
+      this.clearSequence = () => {
+        clearTimeout(gapTimer);
+        for (const entry of liveHeld.values()) entry.abort();
+        liveHeld.clear();
+      };
       let incoming: { variables: any[]; lists: Record<string, any[]>; isOffline: boolean; seq: number; snapshotSeq: Record<string, number> } | null = null;
       const request = new AbortController();
       const finish = (ready: boolean) => {
@@ -81,6 +89,7 @@ export class CloudClient implements VariableStore {
         pending = null;
         this.controller.signal.removeEventListener('abort', aborted);
         if (!ready) {
+          this.rejectAcknowledgements();
           request.abort();
           clearInterval(this.pingTimer);
           this.pingTimer = 0;
@@ -143,11 +152,43 @@ export class CloudClient implements VariableStore {
         incoming = null;
         this.handleWelcome(payload);
         snapshotSequence = Number.isSafeInteger(payload.seq) && payload.seq > 0 ? payload.seq : 0;
-        welcomeSequence = snapshotSequence;
         snapshotSequences = payload.snapshotSeq && typeof payload.snapshotSeq === 'object' ? payload.snapshotSeq : {};
         welcomed = true;
         offline = !!payload.isOffline;
         replay();
+      };
+      const receiveLive = (action: any, done: () => void = () => {}, apply = true, abort = done) => {
+        const seq = action?.seq;
+        if (!snapshotSequence || !Number.isSafeInteger(seq) || seq <= 0) {
+          if (apply) this.handleAction(action);
+          done();
+          return;
+        }
+        if (seq <= snapshotSequence || liveHeld.has(seq)) { done(); return; }
+        liveHeld.set(seq, { action, done, apply, abort });
+        drainLive(false);
+      };
+      const drainLive = (skipGap: boolean) => {
+        clearTimeout(gapTimer);
+        gapTimer = undefined;
+        let canSkip = skipGap;
+        while (liveHeld.size) {
+          let next = snapshotSequence + 1;
+          if (!liveHeld.has(next)) {
+            if (!canSkip) break;
+            next = Math.min(...liveHeld.keys());
+          }
+          canSkip = false;
+          const entry = liveHeld.get(next)!;
+          liveHeld.delete(next);
+          snapshotSequence = next;
+          try {
+            if (entry.apply && !(next <= (snapshotSequences[String(entry.action.id)] ?? 0))) this.handleAction(entry.action);
+          } catch {
+            console.warn('Cloud action could not be applied');
+          } finally { entry.done(); }
+        }
+        if (liveHeld.size) gapTimer = setTimeout(() => drainLive(true), 1500);
       };
       void (async () => {
         try {
@@ -248,13 +289,7 @@ export class CloudClient implements VariableStore {
                       welcome(snapshot);
                     } else if (arr[0] === 'action' && arr[1]) {
                       if (pending) { pending.push(arr[1]); replay(); }
-                      else {
-                        const seq = arr[1].seq;
-                        // Operations already represented by the initial snapshot
-                        // can arrive after welcome:end on streamed connections.
-                        if (!(welcomeSequence > 0 && Number.isSafeInteger(seq) && seq > 0 &&
-                          (seq <= snapshotSequence || seq <= (snapshotSequences[String(arr[1].id)] ?? 0)))) this.handleAction(arr[1]);
-                      }
+                      else receiveLive(arr[1]);
                     } else if (arr[0] === 'reset' && arr[1]) {
                       this.handleWelcome({ variables: arr[1] });
                     } else if (arr[0] === 'check') {
@@ -270,6 +305,25 @@ export class CloudClient implements VariableStore {
                     console.error('Cloud parsing error', e);
                   }
                 }
+              } else if (type === '3') {
+                const match = /^43(\d+)(\[.*)$/.exec(msg);
+                if (match) {
+                  const ackId = Number(match[1]);
+                  const ack = this.acknowledgements.get(ackId);
+                  if (ack) {
+                    this.acknowledgements.delete(ackId);
+                    try {
+                      const [updated, operation] = JSON.parse(match[2]!);
+                      if (updated && operation) receiveLive(operation, ack.resolve, ack.apply, () => ack.reject(new Error('Cloud connection closed before sequence completed')));
+                      else ack.resolve();
+                    } catch { ack.reject(new Error('Invalid cloud acknowledgement')); }
+                  } else if (this.legacyAcknowledgements.delete(ackId)) {
+                    try {
+                      const [updated, operation] = JSON.parse(match[2]!);
+                      if (updated && operation) receiveLive(operation, undefined, false);
+                    } catch { /* Ignore malformed acknowledgements for legacy fire-and-forget writes. */ }
+                  }
+                }
               }
             }
           };
@@ -278,6 +332,9 @@ export class CloudClient implements VariableStore {
 
           this.ws.onclose = () => {
             clearInterval(this.pingTimer);
+            this.clearSequence?.();
+            this.clearSequence = undefined;
+            this.rejectAcknowledgements();
             if (this.ws === socket) this.ws = null;
             finish(false);
           };
@@ -379,6 +436,48 @@ export class CloudClient implements VariableStore {
     return this.values.get(key);
   }
 
+  canApplyRealtime(key: string): boolean {
+    return !this.controller.signal.aborted && this.entropyIdToEntryId.has(key) && this.values.has(key);
+  }
+
+  applyRealtime(key: string, operation: RealtimeOperation): Promise<void> {
+    const entryId = this.entropyIdToEntryId.get(key);
+    if (!entryId) return Promise.resolve();
+    const list = operation.type === 'set' ? undefined : this.values.get(key);
+    const action: any = { id: entryId, variableType: operation.type === 'set' ? operation.variableType ?? 'variable' : 'list', type: operation.type };
+    const mongoId = this.variableMongoIds.get(key);
+    if (mongoId) action._id = mongoId;
+    if (operation.type === 'set') action.value = operation.value;
+    else if (operation.type === 'append') action.data = operation.data;
+    else {
+      action.index = operation.index;
+      if (operation.type === 'insert') {
+        action.data = operation.data;
+        action.beforeKey = list?.[operation.index]?.key;
+      } else {
+        const item = list?.[operation.index];
+        if (!item) return Promise.reject(new Error('Cloud list item not found'));
+        action.key = item.key;
+        if (operation.type === 'replace') action.data = operation.data;
+      }
+    }
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      if (operation.type === 'append' || operation.type === 'insert') action.key = this.generateKey();
+      if (operation.type === 'replace') action.newKey = this.generateKey();
+      this.handleAction(action);
+      return Promise.resolve();
+    }
+    const id = this.msgId++;
+    return new Promise((resolve, reject) => {
+      this.acknowledgements.set(id, { apply: true, resolve, reject });
+      try { this.ws!.send('42' + id + JSON.stringify(['action', action])); }
+      catch (error) {
+        this.acknowledgements.delete(id);
+        reject(error);
+      }
+    });
+  }
+
   private generateKey() {
     return Math.random().toString(36).substring(2) + Date.now().toString(36);
   }
@@ -447,7 +546,12 @@ export class CloudClient implements VariableStore {
       const _id = this.variableMongoIds.get(entropyId);
       if (!entryId) return;
 
-      const payload = '42' + (this.msgId++) + JSON.stringify(["action", {
+      const id = this.msgId++;
+      // Legacy writes already update the local cache. Their ACK advances the
+      // shared server sequence without applying that optimistic change again.
+      if (this.legacyAcknowledgements.size >= 4096) this.legacyAcknowledgements.delete(this.legacyAcknowledgements.values().next().value!);
+      this.legacyAcknowledgements.add(id);
+      const payload = '42' + id + JSON.stringify(["action", {
         ...(_id ? { _id } : {}),
         id: entryId,
         variableType,
@@ -457,9 +561,19 @@ export class CloudClient implements VariableStore {
     }
   }
 
+  private rejectAcknowledgements(): void {
+    this.legacyAcknowledgements.clear();
+    const pending = [...this.acknowledgements.values()];
+    this.acknowledgements.clear();
+    for (const ack of pending) ack.reject(new Error('Cloud connection closed before acknowledgement'));
+  }
+
   dispose() {
     this.controller.abort();
     clearInterval(this.pingTimer);
+    this.clearSequence?.();
+    this.clearSequence = undefined;
+    this.rejectAcknowledgements();
     this.onRemoteChange = undefined;
     if (this.ws) {
       this.ws.onmessage = null;
