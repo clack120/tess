@@ -15,6 +15,7 @@ export interface CompileInput {
   liveEditing?: boolean;
   clusterTraining?: boolean;
   numberTraining?: boolean;
+  decisionTreeTraining?: boolean;
   objects: Array<{ id: string; scene?: string; script: string | RawBlock[][] }>;
   // sharedList marks lists no object owns; generated code then reads them without an entity lookup.
   variables: Array<{ id: string; variableType?: string; sharedList?: boolean }>;
@@ -621,7 +622,7 @@ export class Codegen {
       case 'continue_repeat':
         return this.loopDepth > 0 ? line(`{ yield 0; ${this.trickCode('continue')} }`) : line('yield 0;');
       case 'stop_object':
-        return this.stopObject(text(p[0]), ind);
+        return this.stopObject(text(p[0] ?? 'all'), ind);
       case 'restart_project':
         return line('O.restart(); O.die();');
       case 'stop_run':
@@ -679,9 +680,12 @@ export class Codegen {
         return line(`O.clusterOption('initialCentroids', ${literal(p[0] ?? null)});`);
       case 'set_number_learning_option_k':
         return line(`yield* O.numberOption(parseInt(${this.num(p[0])}, 10));`);
+      case 'set_decisiontree_option':
+        return line(`O.decisionTreeOption(${this.field(p[0])}, parseFloat(${this.num(p[1])}));`);
       case 'retrain_model':
         if (this.input.clusterTraining) return line('yield* O.clusterTrain();');
         if (this.input.numberTraining) return line('yield* O.numberTrain();');
+        if (this.input.decisionTreeTraining) return line('yield* O.decisionTreeTrain();');
         {
           this.note(block.type);
           return line(comment(block.type));
@@ -945,7 +949,8 @@ export class Codegen {
       case 'other_objects':
         return line('O.stopOtherTargets(e);');
       default:
-        return line(this.endExecutor());
+        // An unrecognized target falls through, so Entry continues the script.
+        return '';
     }
   }
 
@@ -1203,7 +1208,8 @@ export class Codegen {
       // Translation waits for Entry's service like a function call.
       case 'get_translated_string':
         return {
-          code: `(yield* O.translate(${this.field(p[0])}, ${this.str(p[1])}, ${this.field(p[2])}))`,
+          // Language slots are dropdown fields, not executable value inputs.
+          code: `(yield* O.translate(${literal(p[0] ?? null)}, ${this.str(p[1])}, ${literal(p[2] ?? null)}))`,
           kind: 'str',
         };
       case 'check_language':

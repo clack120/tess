@@ -286,7 +286,7 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       ];
     }
     case "repeat_while_true": {
-      const kind = at(1) === "until" ? "until" : "while";
+      const kind = (at(1) ?? "until") === "until" ? "until" : "while";
       return [`${kind} ${conditionOf(at(0), ctx)}:`, ...loopBranch(block, 0, ctx), "end"];
     }
     case "wait_second":
@@ -307,10 +307,11 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     case "stop_run":
       return ["stop project"];
     case "stop_object": {
-      const target = REVERSE_STOP_TARGET[at(0)];
+      const option = at(0) ?? "all";
+      const target = Object.hasOwn(REVERSE_STOP_TARGET, option) ? REVERSE_STOP_TARGET[option] : undefined;
       return [
         target === undefined
-          ? unsupported(ctx, block)[0]
+          ? `entry_stop(${entropyLiteral(at(0))})`
           : `stop${target ? ` ${target}` : ""}`,
       ];
     }
@@ -646,6 +647,7 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       return [`ai_predict(${e(0)})`];
     case "set_cluster_option_k": return [`ai_cluster_set_k(${e(0)})`];
     case "set_number_learning_option_k": return [`ai_number_set_k(${e(0)})`];
+    case "set_decisiontree_option": return [`ai_decision_tree_set_option(${entropyString(String(at(0) ?? ''))}, ${e(1)})`];
     case "retrain_model": return ['ai_retrain()'];
     case "set_cluster_option_centroids": return [`ai_cluster_set_initial(${entropyString(String(at(0) ?? ''))})`];
     case "insert_data_for_test":

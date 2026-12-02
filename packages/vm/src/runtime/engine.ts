@@ -137,7 +137,8 @@ function sameItems<T>(left: T[], right: T[], equal: (a: T, b: T) => boolean): bo
 }
 
 function sameCompileInput(left: CompileInput, right: CompileInput): boolean {
-  return left.clusterTraining === right.clusterTraining && left.numberTraining === right.numberTraining && sameItems(left.objects, right.objects,
+  return left.clusterTraining === right.clusterTraining && left.numberTraining === right.numberTraining
+    && left.decisionTreeTraining === right.decisionTreeTraining && sameItems(left.objects, right.objects,
     (a, b) => a.id === b.id && a.scene === b.scene && a.script === b.script)
     && sameItems(left.variables, right.variables,
       (a, b) => a.id === b.id && a.variableType === b.variableType && a.sharedList === b.sharedList)
@@ -641,7 +642,8 @@ export class Vm implements Project {
         content: parsed(fn.content, index, this.functionScripts, nextFunctionScripts) });
       yield;
     }
-    const input: CompileInput = { liveEditing: this.liveCode !== null, clusterTraining: this.clusterLearning !== null, numberTraining: this.numberLearning !== null, objects, functions,
+    const input: CompileInput = { liveEditing: this.liveCode !== null, clusterTraining: this.clusterLearning !== null, numberTraining: this.numberLearning !== null,
+      decisionTreeTraining: this.decisionTreeLearning !== null, objects, functions,
       variables: this.variables.map(variable => ({ id: variable.id, sharedList: variable.isList && !variable.objectId })),
       scenes: this.scenes, messages: this.messages, tables: this.tables };
     this.objectScripts = nextObjectScripts;
@@ -962,6 +964,7 @@ export class Vm implements Project {
     const input: CompileInput = {
       clusterTraining: project.learning?.type === 'cluster' && project.learning.isActive !== false,
       numberTraining: project.learning?.type === 'number' && project.learning.isActive !== false,
+      decisionTreeTraining: project.learning?.type === 'decisionTree' && project.learning.isActive !== false,
       objects: project.objects.map((raw) => ({
         id: String(raw.id),
         scene: String(raw.scene ?? this.targetOf(String(raw.id))?.sceneId ?? this.currentSceneId),
@@ -1160,6 +1163,7 @@ export class Vm implements Project {
   private finishStop(): void {
     this.clusterLearning?.reset();
     this.numberLearning?.reset();
+    this.decisionTreeLearning?.reset();
     this.state = 'stop';
     this.imageLearning?.stop();
     this.pendingMessages = [];

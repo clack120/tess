@@ -998,6 +998,7 @@ export function createOps(vm: Vm) {
       if (!vm.learningActive || !vm.learningHasModelPath) return undefined;
       if (vm.learningType === 'cluster') return vm.clusterLearning?.isTrained();
       if (vm.learningType === 'number') return vm.numberLearning?.isTrained();
+      if (vm.learningType === 'decisionTree') return vm.decisionTreeLearning?.isTrained();
       return undefined;
     },
     clusterCount() { return vm.clusterLearning ? vm.clusterLearning.count() : 0; },
@@ -1018,6 +1019,12 @@ export function createOps(vm: Vm) {
     },
     *numberTrain() {
       yield* settle(new Promise<void>((resolve) => { vm.numberLearning?.train(vm.tables); resolve(); }));
+    },
+    decisionTreeOption(name: unknown, value: number) { vm.decisionTreeLearning?.setOption(name, value); },
+    *decisionTreeTrain() {
+      // Entry's wrapper does not await this model's async train() call.
+      void vm.decisionTreeLearning?.train(vm.tables).catch(() => {});
+      yield* settle(Promise.resolve());
     },
 
     *decisionTreePredict(values: number[], expected?: unknown) {

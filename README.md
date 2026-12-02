@@ -43,7 +43,7 @@ bun entropy run examples/all_blocks.etp --entry
 
 되돌리기 경고나 원본과의 차이가 있으면 왕복 검사는 실패합니다. 원본 대조와 소스 안정성은 실제 실행 동등성과 구분합니다.
 
-공개 작품은 `bun entropy download <작품 URL|ID> --server -o work.ent`로 받을 수 있습니다. `--local`을 지정하면 파일을 직접 조립합니다.
+공개 작품은 `bun entropy download <작품 URL|ID> -o work.ent`로 받습니다. 작품 JSON과 미디어를 받아 직접 조립하며, `--server`를 지정하면 엔트리 서버가 만든 파일을 받습니다. `.ent`를 엔트리에 올리는 `bun entropy upload`는 [확장 README](packages/extension/README.md)를 보세요.
 
 텍스트·숫자 AI 학습 모델이 있는 작품은 `--local`로 저장하면 모델 파일도 함께 담습니다. 엔트리 서버에서 만든 `.ent`에는 모델이 없을 수 있으므로, 오프라인 실행에 사용할 때는 로컬 저장본을 쓰세요.
 

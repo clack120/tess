@@ -8,6 +8,10 @@ const ENTRY = 'https://playentry.org';
 const REQUEST_LIMIT = 128 * 1024 * 1024;
 const ARCHIVE_LIMIT = 16 * 1024 * 1024 * 1024;
 const ATTEMPTS = 3;
+const MEDIA_ATTEMPTS = 6;
+const MEDIA_PARALLEL = 16;
+// Entry's site loads uploads from this CDN; playentry.org/uploads answers 429 to bursts.
+const MEDIA_CDN = 'https://entry-cdn.pstatic.net';
 const ATTEMPT_TIMEOUT_MS = 180_000;
 const ASSET_TIMEOUT_MS = 60_000;
 const PROJECT_QUERY = `query SELECT_PROJECT($id: ID!, $groupId: ID) {
@@ -233,35 +237,62 @@ export async function downloadEntryArchive(
   });
 }
 
-async function downloadAsset(asset: EntryArchiveAsset, signal: AbortSignal, request: typeof fetch): Promise<Blob | undefined> {
+/** The CDN copy of a playentry.org upload, which serves the same bytes. */
+function cdnUrl(url: string): string {
+  return url.startsWith(`${ENTRY}/uploads/`) ? MEDIA_CDN + url.slice(ENTRY.length) : url;
+}
+
+async function downloadAsset(
+  asset: EntryArchiveAsset,
+  signal: AbortSignal,
+  request: typeof fetch,
+  missing?: string[],
+): Promise<Blob | undefined> {
   const label = `${asset.label}\n파일: ${asset.name.split('/').at(-1)}`;
+  const sources = [...new Set([cdnUrl(asset.url), asset.url])];
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted();
     let status: number | undefined;
     let failure: unknown;
-    try {
-      const response = await request(asset.url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(ASSET_TIMEOUT_MS)]) });
-      if (response.ok) return await response.blob();
-      await response.body?.cancel().catch(() => {});
-      status = response.status;
-    } catch (error) {
-      signal.throwIfAborted();
-      failure = error;
+    let wait = Math.min(8000, 500 * 2 ** (attempt - 1));
+    // The CDN first; the origin when the CDN has nothing.
+    for (const url of sources) {
+      try {
+        const response = await request(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(ASSET_TIMEOUT_MS)]) });
+        if (response.ok) return await response.blob();
+        await response.body?.cancel().catch(() => {});
+        status = response.status;
+        const after = Number(response.headers.get('retry-after'));
+        if (status === 429 && after > 0) wait = Math.min(after, 60) * 1000;
+      } catch (error) {
+        signal.throwIfAborted();
+        failure = error;
+        status = undefined;
+      }
+      if (status !== 404 && status !== 410) break;
     }
-    if (asset.optional && (status === 404 || status === 410)) return;
+    // A file the server no longer has: Entry's player runs without it too.
+    if (status === 404 || status === 410) {
+      if (asset.optional) return;
+      // Only pictures and sounds; a learning model is part of how the project runs.
+      if (missing && asset.name.startsWith('temp/')) {
+        missing.push(label.replace('\n', ' — '));
+        return;
+      }
+    }
     const retry = status === undefined || status === 408 || status === 429 || status >= 500;
-    if (!retry || attempt >= ATTEMPTS) {
+    if (!retry || attempt >= (missing ? MEDIA_ATTEMPTS : ATTEMPTS)) {
       const reason = status ? `파일을 받지 못했습니다 (HTTP ${status}).` : '미디어에 연결하지 못했거나 전송 시간이 초과됐습니다.';
       throw new Error(`${label}\n${reason}`, { cause: failure });
     }
-    await new Promise(resolve => setTimeout(resolve, attempt * 500));
+    await new Promise(resolve => setTimeout(resolve, wait));
   }
 }
 
 export async function assembleEntryArchive(
   body: string,
   target: string,
-  options: { fetch?: typeof fetch; progress?: (done: number, total: number) => void } = {},
+  options: { fetch?: typeof fetch; progress?: (done: number, total: number) => void; missing?: string[] } = {},
 ): Promise<number> {
   const { name, content } = readDownloadRequest(body);
   const { project, assets } = entryArchiveProject({ ...content, name: content.name ?? name }, ENTRY);
@@ -282,7 +313,8 @@ export async function assembleEntryArchive(
     const file = await open(part, 'wx', 0o600);
     const controller = new AbortController();
     const bytes = entryArchiveBytes(project, assets.map(asset => asset.name), id =>
-      Promise.resolve(preload.get(assets[id]!.name) ?? downloadAsset(assets[id]!, controller.signal, options.fetch ?? fetch)), options.progress);
+      Promise.resolve(preload.get(assets[id]!.name) ?? downloadAsset(assets[id]!, controller.signal, options.fetch ?? fetch, options.missing)),
+      options.progress, undefined, MEDIA_PARALLEL);
     try {
       let size = 0;
       for (;;) {
@@ -301,13 +333,14 @@ export async function assembleEntryArchive(
   });
 }
 
-export async function runDownload(input: string, output?: string, mode: 'server' | 'local' = 'server'): Promise<number> {
+export async function runDownload(input: string, output?: string, mode: 'server' | 'local' = 'local'): Promise<number> {
   try {
     const id = projectInput(input);
     const body = id ? await requestSavedProject(id) : await readBody(input);
     const payload = readDownloadRequest(body);
     const target = output ?? outputName(payload.name);
     let reportedAt = 0;
+    const missing: string[] = [];
     const bytes = mode === 'server'
       ? await downloadEntryArchive(body, target, {
         retry: (reason, attempt) => console.error(`${reason} 다시 시도합니다 (${attempt + 1}/${ATTEMPTS}).`),
@@ -320,7 +353,9 @@ export async function runDownload(input: string, output?: string, mode: 'server'
             reportedAt = now;
           }
         },
+        missing,
       });
+    for (const file of missing) console.error(`서버에 없는 파일을 빼고 만들었습니다: ${file}`);
     console.log(`${target} (${bytes.toLocaleString()} B)`);
     return 0;
   } catch (error) {

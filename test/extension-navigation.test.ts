@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { stripTypes } from '@entropy/core/strip-types';
+import { gunzipSync } from '../packages/extension/node_modules/fflate/esm/browser.js';
 
 // bun's vm gives jsdom a window that is not its own global, so window.addEventListener throws there.
 const test = 'Bun' in globalThis ? nodeTest.skip : nodeTest;
@@ -11,6 +12,7 @@ async function setup(t: any, mode: 'extension' | 'userscript' = 'extension') {
   const dom = new JSDOM('<!doctype html><div id="wrap" style="position:static"><iframe src="/iframe/first"></iframe></div>',
     { url: 'https://example.test/project/first', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
+  (w as any).gunzipSync = gunzipSync;
   const mounted: Array<{ id: string; disposed: boolean; host: HTMLElement }> = [];
   const cacheSettings: boolean[] = [];
   let settings: (changes: Record<string, unknown>, area: string) => void = () => {};

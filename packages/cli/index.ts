@@ -68,13 +68,48 @@ import { serveProject } from "@entropy/player";
 import { serveVm } from "@entropy/vm";
 import * as out from "./src/output.ts";
 
+const UPLOAD_USAGE = `사용법: entropy upload <작품.ent|.json|.etp | 그림·소리 파일...> <올릴 곳> [--mp3] [-o 결과.json]
+
+엔트리에 그림과 소리를 원본 그대로 올립니다. 에디터의 '파일 올리기'와 달리
+PNG를 8비트로, MP3를 96kb/s로 바꾸지 않습니다.
+
+올릴 곳 (하나를 고릅니다)
+  --create-new-project      작품 파일로 새 비공개 작품을 만듭니다.
+  --project-id <ID|주소>     내 작품을 작품 파일 내용으로 덮어씁니다. 덮어쓰기 전 내용은
+                            ~/.local/state/entropy/backups에 남깁니다.
+  --only-raw-assets         그림·소리만 올리고, 작품의 모양·소리 목록에 넣을 수 있는
+                            JSON을 출력합니다. 작품 파일 대신 그림·소리 파일을 줘도 됩니다.
+
+작품 파일
+  .ent    엔트리 오프라인 작품 파일
+  .etp    Entropy 소스. build처럼 컴파일해서 올립니다 (--assets, --name, --no-strict 사용 가능)
+  .json   엔트리 작품 JSON. 그림·소리는 JSON 옆(풀어 둔 .ent라면 temp/ 아래)에서 찾고,
+          없는 것은 이미 엔트리에 있어야 합니다. 없으면 올리지 않습니다.
+
+선택
+  --mp3                     MP3가 아닌 소리(FLAC, OGG, WAV …)를 ffmpeg로 320kb/s MP3로
+                            바꿔 올립니다. 빼면 원본을 그대로 .mp3 이름으로 올립니다.
+                            엔트리는 .mp3 이름의 소리만 저장하기 때문입니다. 원본 FLAC은
+                            크롬·파이어폭스에서 재생을 확인했고 사파리는 확인하지 않았습니다.
+  -o <파일>                  결과 JSON을 저장합니다.
+
+로그인: ENTRY_USERNAME, ENTRY_PASSWORD 환경 변수
+기존 작품에 넣거나 파일만 올릴 때는 파일을 나르는 작품을 잠깐 만들었다 바로 지우므로
+계정에 그 기록이 남습니다.
+
+예
+  entropy upload 작품.ent --create-new-project
+  entropy upload 작품.etp --project-id https://playentry.org/ws/6b0f…
+  entropy upload 배경.png 효과음.flac --only-raw-assets -o 목록.json`;
+
 const USAGE = `사용법
   entropy check      <파일.etp|파일.ent> 문법·의미 또는 3회 왕복 호환성 검사
   entropy build      <파일.etp> [-o 출력] 엔트리 작품으로 컴파일
   entropy run        <파일.etp>          컴파일 후 브라우저에서 실행
   entropy ast        <파일.etp>          AST 구조 출력
   entropy decompile  <파일.ent> [-o 폴더]  기존 엔트리 작품을 Entropy 소스로 디컴파일
-  entropy download   <작품 주소|ID|요청.json|-> [--server|--local] [-o 파일.ent]
+  entropy download   <작품 주소|ID|요청.json|-> [--local|--server] [-o 파일.ent]
+  entropy upload     <작품.ent|.json|.etp|그림·소리...> <올릴 곳>  엔트리에 원본 그대로 올리기 (entropy upload 로 자세히)
 
 옵션
   -o, --out <경로>   출력 파일 또는 폴더를 지정합니다.
@@ -107,8 +142,10 @@ const USAGE = `사용법
                      (기본적으로 글상자를 제외한 모양 크기는 이미지 파일 자체의 크기를 따릅니다.)
   --keep-svg         decompile 명령 시 SVG 모양을 PNG로 대체하지 않고 원본 그대로 유지합니다.
   --no-assets        decompile 명령 시 이미지·소리 파일을 제외하고 모든 .etp 소스를 저장합니다.
-  --server           download 명령 시 엔트리 서버가 만든 파일을 받습니다. 기본값입니다.
-  --local            download 명령 시 미디어를 받아 .ent를 직접 조립합니다.`;
+  --local            download 명령 시 작품 JSON과 미디어를 받아 .ent를 직접 조립합니다.
+                     미디어는 엔트리 CDN에서 받고, 서버에 없는 파일은 빼고 만듭니다. 기본값입니다.
+  --server           download 명령 시 엔트리 서버가 만든 .ent를 받습니다.
+`;
 
 function parseArgs(argv: string[]) {
   // Use strict mode by default for CLI commands.
@@ -729,7 +766,52 @@ async function main(argv: string[]): Promise<number | null> {
       return 2;
     }
     const { runDownload } = await import("./src/download.ts");
-    return runDownload(input, options.out, modes[0] === "--local" ? "local" : "server");
+    return runDownload(input, options.out, modes[0] === "--server" ? "server" : "local");
+  }
+  if (rest[0] === "upload") {
+    const inputs: string[] = [];
+    const targets: string[] = [];
+    let projectId: string | undefined;
+    let mp3 = false;
+    for (let i = 1; i < rest.length; i++) {
+      const arg = rest[i]!;
+      if (arg === "--create-new-project" || arg === "--only-raw-assets") targets.push(arg);
+      else if (arg === "--project-id") { targets.push(arg); projectId = rest[++i]; }
+      else if (arg === "--mp3") mp3 = true;
+      else if (arg.startsWith("-")) { console.error(`알 수 없는 옵션: ${arg}\n\n${UPLOAD_USAGE}`); return 2; }
+      else inputs.push(arg);
+    }
+    const id = projectId && /([a-f0-9]{24})\/?(?:[?#].*)?$/i.exec(projectId)?.[1];
+    if (!inputs.length || targets.length !== 1 || (projectId !== undefined && !id)) {
+      console.error(targets.length > 1 ? `올릴 곳은 하나만 고르세요.\n\n${UPLOAD_USAGE}` : UPLOAD_USAGE);
+      return 2;
+    }
+    const { runUpload, sourceFromEnt } = await import("./src/upload.ts");
+    let source: string[] | Awaited<ReturnType<typeof sourceFromEnt>> = inputs;
+    const etp = inputs.filter(input => input.toLowerCase().endsWith(".etp"));
+    if (etp.length) {
+      if (inputs.length > 1) { console.error("작품 파일(.ent, .json, .etp)은 하나만, 다른 파일 없이 올릴 수 있습니다."); return 2; }
+      // Compile the way `build` does, then upload the .ent it would write.
+      const file = etp[0]!;
+      const label = path.basename(file);
+      const result = compileProject(fs.readFileSync(file, "utf-8"), {
+        path: file, assetDirs: assetDirsFor(file, options), name: options.name, strict: options.strict,
+      });
+      out.report(label, result.warnings, "경고");
+      if (!result.ok || !result.project) {
+        out.report(label, result.errors, "에러");
+        console.error(`${label}: 에러 ${result.errors.length}개로 인해 올리지 않았습니다.`);
+        return 1;
+      }
+      source = await sourceFromEnt(await makeEntryBundle(compactLargeProject(result.project, 0).project!, result.assets));
+    }
+    return runUpload(source, {
+      target: targets[0] === "--create-new-project" ? { kind: "new-project" }
+        : targets[0] === "--only-raw-assets" ? { kind: "files-only" }
+        : { kind: "project", id: id! },
+      mp3,
+      out: options.out,
+    });
   }
   // Share one parse cache across input files and watch rebuilds.
   options.cache = createCompileCache();

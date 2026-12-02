@@ -59,7 +59,7 @@ interface Ink {
 // Ignore invalid colors like canvas does; keep alpha separately so eight-digit colors remain transparent.
 const colorCache = new Map<string, Ink | null>();
 
-type StampSprite = Sprite & { __baked?: string; __stampFilter?: ColorMatrixFilter };
+type StampSprite = Sprite & { __baked?: string; __stampFilter?: ColorMatrixFilter; __stampFilters?: ColorMatrixFilter[] };
 
 interface Baked {
   url: string;
@@ -136,6 +136,7 @@ interface EntityView {
   text: Text | null;
   decoration: Graphics | null;
   filter: ColorMatrixFilter | null;
+  effectFilters: ColorMatrixFilter[];
   pictureId: string | null;
   // Invalid input keeps the last readable text color.
   colour: Ink | null;
@@ -960,6 +961,7 @@ export class PixiRenderer implements Renderer {
         text,
         decoration,
         filter: null,
+        effectFilters: [],
         pictureId: null,
         colour,
         brush: null,
@@ -977,6 +979,7 @@ export class PixiRenderer implements Renderer {
       text: null,
       decoration: null,
       filter: null,
+      effectFilters: [],
       pictureId: null,
       colour: null,
       brush: null,
@@ -1352,23 +1355,15 @@ export class PixiRenderer implements Renderer {
   }
 
   private applyEffects(entity: Entity, view: EntityView): void {
-    const effect = entity.effect;
-    const needsFilter = effect.brightness !== 0 || effect.hsv !== 0 || effect.hue !== 0;
-    if (!needsFilter) {
-      if (view.filter) {
-        view.root.filters = [];
-        view.filter = null;
-      }
-      return;
+    const matrices = effectMatrices(entity.effect.brightness, entity.effect.hsv, entity.effect.hue);
+    const filters = view.effectFilters;
+    while (filters.length > matrices.length) filters.pop()!.destroy();
+    while (filters.length < matrices.length) {
+      filters.push(new ColorMatrixFilter({ resolution: 'inherit', antialias: 'inherit' }));
     }
-    let filter = view.filter;
-    if (!filter) {
-      // Inherit canvas resolution in filters so effects do not reduce an object's sharpness.
-      filter = new ColorMatrixFilter({ resolution: 'inherit', antialias: 'inherit' });
-      view.filter = filter;
-      view.root.filters = [filter];
-    }
-    filter.matrix = colorMatrix(effect.brightness, effect.hsv, effect.hue) as never;
+    for (let i = 0; i < matrices.length; i++) filters[i]!.matrix = matrices[i] as never;
+    view.filter = filters[0] ?? null;
+    view.root.filters = filters.length ? [...filters] : [];
   }
 
   // Update entity text bounds because collision and speech-bubble placement read them immediately.
@@ -1947,11 +1942,16 @@ export class PixiRenderer implements Renderer {
     sprite.position.set(mark.x, -mark.y);
     sprite.rotation = (mark.rotation * Math.PI) / 180;
     sprite.alpha = mark.alpha;
-    if (mark.brightness !== 0 || mark.hsv !== 0 || mark.hue !== 0) {
-      const filter = new ColorMatrixFilter({ resolution: 'inherit', antialias: 'inherit' });
-      filter.matrix = colorMatrix(mark.brightness, mark.hsv, mark.hue) as never;
-      sprite.filters = [filter];
-      sprite.__stampFilter = filter;
+    const matrices = effectMatrices(mark.brightness, mark.hsv, mark.hue);
+    if (matrices.length) {
+      const filters = matrices.map(matrix => {
+        const filter = new ColorMatrixFilter({ resolution: 'inherit', antialias: 'inherit' });
+        filter.matrix = matrix as never;
+        return filter;
+      });
+      sprite.filters = filters;
+      sprite.__stampFilters = filters;
+      sprite.__stampFilter = filters[0];
     }
     const index = this.indexUnder(entity);
     layer.addChildAt(sprite, index < 0 ? layer.children.length : index);
@@ -1960,7 +1960,8 @@ export class PixiRenderer implements Renderer {
 
   private dropStamp(sprite: StampSprite): void {
     sprite.filters = [];
-    sprite.__stampFilter?.destroy();
+    for (const filter of sprite.__stampFilters ?? []) filter.destroy();
+    sprite.__stampFilters = undefined;
     sprite.__stampFilter = undefined;
     if (sprite.__baked) {
       releaseBaked(sprite.__baked);
@@ -2063,6 +2064,15 @@ async function pool<T>(items: T[], limit: number, work: (item: T) => Promise<voi
     }
   });
   await Promise.all(runners);
+}
+
+// Entry applies each filter in this order, with a color clamp between filters.
+function effectMatrices(brightness: number, hsv: number, hue: number): number[][] {
+  const matrices: number[][] = [];
+  if (brightness !== 0) matrices.push(colorMatrix(brightness, 0, 0));
+  if (hue !== 0) matrices.push(colorMatrix(0, 0, hue));
+  if (hsv !== 0) matrices.push(colorMatrix(0, hsv, 0));
+  return matrices;
 }
 
 // Match Entry's brightness offset and color-channel rotation.

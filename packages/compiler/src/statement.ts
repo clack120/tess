@@ -1300,6 +1300,17 @@ function rejectRuntimeTransparent(name: string, node: Node, ctx: Context): null 
 
 function compileCallStatement(node: ExpressionStatementNode, ctx: Context): EntryBlock[] {
   const call = node.expression;
+  if (call.callee === 'entry_stop') {
+    const [target] = call.arguments;
+    if (call.arguments.length === 1 && target?.type === 'Unary' && target.operator === '-' && target.argument.type === 'Number') {
+      return [ctx.block('stop_object', [-target.argument.value, null])];
+    }
+    if (call.arguments.length !== 1 || !target || !['String', 'Number', 'Boolean'].includes(target.type)) {
+      return blocksOf([ctx.error(call, 'entry_stop() 에는 저장된 선택값 하나를 지정하세요.')]);
+    }
+    if (target.type !== 'String' && target.type !== 'Number' && target.type !== 'Boolean') return [];
+    return [ctx.block('stop_object', [target.value, null])];
+  }
   if (call.callee === 'entry_local_write') {
     const [id, next, third] = call.arguments;
     if (id?.type !== 'String' || !next || (call.arguments.length !== 2 && call.arguments.length !== 3)) {
@@ -1346,6 +1357,12 @@ function compileCallStatement(node: ExpressionStatementNode, ctx: Context): Entr
     if (call.arguments.length !== 1) return blocksOf([ctx.error(call, 'ai_number_set_k()에는 값 하나가 필요합니다.')]);
     const value = compileValue(call.arguments[0], ctx);
     return value ? [ctx.block('set_number_learning_option_k', [value, null])] : [];
+  }
+  if (call.callee === 'ai_decision_tree_set_option') {
+    const field = call.arguments[0];
+    if (call.arguments.length !== 2 || field?.type !== 'String') return blocksOf([ctx.error(call, 'ai_decision_tree_set_option()에는 옵션 문자열과 값이 필요합니다.')]);
+    const value = compileValue(call.arguments[1], ctx);
+    return value ? [ctx.block('set_decisiontree_option', [field.value, value, null])] : [];
   }
   if (call.callee === 'ai_retrain') {
     if (call.arguments.length !== 0) return blocksOf([ctx.error(call, 'ai_retrain()에는 인자를 넣지 않습니다.')]);
