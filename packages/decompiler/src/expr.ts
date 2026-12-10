@@ -1,5 +1,5 @@
 import { KEY_CODES, STORE_FLAG_ON, isStoreFlag } from '@entropy/core';
-import { lookup, entropyNumber, entropyString, entropyLiteral, ownsResource, isExactNumber, resourceInfo } from './ident.ts';
+import { isModuleBlock, lookup, entropyNumber, entropyString, entropyLiteral, ownsResource, isExactNumber, resourceInfo } from './ident.ts';
 import { isBooleanBlock } from '../../compiler/src/expression.ts';
 import { expansionBlock } from '@entropy/core';
 import { mustBeRaw, rawExpression } from './raw.ts';
@@ -7,7 +7,9 @@ import type { DecompileContext, RawBlock, ResourceInfo } from './types.ts';
 
 // Preserve condition values; an empty Entry slot reads as false.
 export function conditionOf(block: any, ctx: DecompileContext): string {
-  return block === null || block === undefined ? 'false' : exprOf(block, ctx);
+  if (block !== null && block !== undefined) return exprOf(block, ctx);
+  lossy(ctx);
+  return 'false';
 }
 
 export function isJudgement(block: any): boolean {
@@ -131,9 +133,27 @@ class PendingExpression {
 }
 
 // Use a stack to read deeply nested value blocks.
+// A value that is not a block (an empty slot, a bare number or text) is written as an expression, and the
+// compiler makes a block of it. When the rules decide the general form, the block that read it is written
+// in full instead.
+export class GeneralForm extends Error {
+  block: RawBlock;
+  constructor(block: RawBlock) {
+    super('general form');
+    this.block = block;
+  }
+}
+
+function lossy(ctx: DecompileContext): void {
+  if (ctx.predict && ctx.guard !== null && ctx.guard === ctx.currentBlock) throw new GeneralForm(ctx.guard);
+}
+
 export function exprOf(block: any, ctx: DecompileContext): string {
   const immediate = immediateExpression(block);
-  if (immediate !== null) return immediate;
+  if (immediate !== null) {
+    lossy(ctx);
+    return immediate;
+  }
 
   const values = new WeakMap<object, string>();
   const active = new WeakSet<object>();
@@ -143,7 +163,10 @@ export function exprOf(block: any, ctx: DecompileContext): string {
     const current = pending[pending.length - 1]!;
     const read = (child: any): string => {
       const ready = immediateExpression(child);
-      if (ready !== null) return ready;
+      if (ready !== null) {
+        lossy(ctx);
+        return ready;
+      }
       if (values.has(child)) return values.get(child)!;
       if (active.has(child)) throw new Error('Entry 값 블록 구조가 자기 자신을 가리킵니다.');
       throw new PendingExpression(child);
@@ -180,27 +203,40 @@ function renderExpression(
   ctx: DecompileContext,
   read: (block: any) => string,
 ): string {
-  const previous = ctx.currentBlock;
+  const previous = ctx.currentBlock, guard = ctx.guard;
   ctx.currentBlock = block;
+  ctx.guard = null;
   try {
     // Blocks the normal syntax cannot reproduce are written in the general form.
     if (ctx.rawBlocks.has(block) || mustBeRaw(block, ctx)) return rawExpression(block, ctx, read);
-    return renderValue(block, ctx, read);
+    if (isModuleBlock(block.type)) ctx.usesModules = true;
+    ctx.guard = block;
+    try {
+      return renderValue(block, ctx, read);
+    } catch (error) {
+      if (!(error instanceof GeneralForm) || error.block !== block) throw error;
+      ctx.guard = null;
+      return rawExpression(block, ctx, read);
+    }
   }
-  finally { ctx.currentBlock = previous; }
+  finally { ctx.currentBlock = previous; ctx.guard = guard; }
 }
 
 function renderValue(block: any, ctx: DecompileContext, read: (block: any) => string): string {
 
   const p = block.params ?? [];
   const at = (i: number) => p[i];
-  const condition = (value: any) => value === null || value === undefined ? 'false' : read(value);
+  const condition = (value: any) => {
+    if (value !== null && value !== undefined) return read(value);
+    lossy(ctx);
+    return 'false';
+  };
   const raw = () => rawExpression(block, ctx, read);
 
   const classifier = /^(get_predict|is_result)_([1-6])$/.exec(String(block.type));
   if (classifier) {
     const count = Number(classifier[2]);
-    const inputs = Array.from({ length: count }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    const inputs = Array.from({ length: count }, (_, i) => read(at(i * 2 + 1)));
     if (classifier[1] === 'is_result') {
       const field = at(count * 2);
       if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return raw();
@@ -212,7 +248,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
   const logistic = /^get_logistic_regression_probability_([1-6])$/.exec(String(block.type));
   if (logistic) {
     const count = Number(logistic[1]);
-    const inputs = Array.from({ length: count }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    const inputs = Array.from({ length: count }, (_, i) => read(at(i * 2 + 1)));
     const field = at(count * 2);
     if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return raw();
     inputs.push(entropyLiteral(field));
@@ -221,13 +257,13 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
 
   const cluster = /^get_cluster_centriod_index_([1-6])$/.exec(String(block.type));
   if (cluster) {
-    const inputs = Array.from({ length: Number(cluster[1]) }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    const inputs = Array.from({ length: Number(cluster[1]) }, (_, i) => read(at(i * 2 + 1)));
     return `ai_cluster(${inputs.join(', ')})`;
   }
 
   const regression = /^get_regression_predict_([1-6])$/.exec(String(block.type));
   if (regression) {
-    const inputs = Array.from({ length: Number(regression[1]) }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
+    const inputs = Array.from({ length: Number(regression[1]) }, (_, i) => read(at(i * 2 + 1)));
     return `ai_regression(${inputs.join(', ')})`;
   }
 
@@ -235,7 +271,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
   if (numberAi) {
     const count = Number(numberAi[2]);
     const mode = numberAi[1] === 'get_number_learning_predict' ? 'ai_number_class' : numberAi[1] === 'is_number_learning_group' ? 'ai_number_group' : 'ai_number_value';
-    const args = Array.from({ length: count }, (_, index) => at(index * 2 + 1) == null ? '0' : read(at(index * 2 + 1)));
+    const args = Array.from({ length: count }, (_, index) => read(at(index * 2 + 1)));
     const extras = mode === 'ai_number_class' ? 0 : mode === 'ai_number_group' ? 1 : 2;
     for (let i = 0; i < extras; i++) {
       const field = at(count * 2 + i);

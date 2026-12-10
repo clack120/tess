@@ -64,8 +64,8 @@ export interface EntryVariable {
   width?: number;
   height?: number;
   // Slider bounds apply only to slide variables.
-  minValue?: number;
-  maxValue?: number;
+  minValue?: number | string;
+  maxValue?: number | string;
 }
 
 export interface EntryTable {

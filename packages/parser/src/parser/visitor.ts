@@ -167,7 +167,10 @@ export class EntropyAstVisitor extends BaseVisitor {
   }
 
   projectField(ctx: Ctx, node: CstNode): ProjectFieldNode {
-    const value = ctx.text ? stringNode(ctx.text[0]) : numberNode(ctx.number[0]);
+    const value = ctx.text ? stringNode(ctx.text[0])
+      : ctx.signed ? this.visit(ctx.signed)
+        : ctx.boolean ? this.visit(ctx.boolean)
+          : numberNode(ctx.number[0]);
     return {
       type: 'ProjectField',
       field: ctx.field[0].image,
@@ -266,6 +269,8 @@ export class EntropyAstVisitor extends BaseVisitor {
       isDefault: Boolean(ctx.isDefault),
       width: ctx.width ? numberNode(ctx.width[0]).value : null,
       height: ctx.height ? numberNode(ctx.height[0]).value : null,
+      imageType: ctx.imageTypeValue ? decodeString(ctx.imageTypeValue[0].image) : null,
+      meta: ctx.meta ? decodeString(ctx.meta[0].image) : null,
       forceId: ctx.forceId ? this.visit(ctx.forceId) : null,
       loc: nodeLoc(node),
     };
@@ -348,6 +353,7 @@ export class EntropyAstVisitor extends BaseVisitor {
       x: ctx.x ? this.visit(ctx.x) : null,
       y: ctx.y ? this.visit(ctx.y) : null,
       series: series.map((node) => this.visit(node)),
+      meta: ctx.meta ? decodeString(ctx.meta[0].image) : null,
     };
   }
 

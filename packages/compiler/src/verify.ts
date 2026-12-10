@@ -16,6 +16,8 @@ export interface VerifyEntryProjectOptions {
   references?: boolean;
   // Blocks written in the general form are kept as written, so only their structure is checked.
   rawBlockIds?: ReadonlySet<string>;
+  // False when the project names its modules itself and Entry's own list is kept as saved.
+  modules?: boolean;
 }
 
 const BLOCK_FIELDS = ['id', 'type'];
@@ -178,7 +180,7 @@ export function verifyEntryProject(
         }
       }
 
-      if (!kept && expansion) {
+      if (!kept && expansion && options.modules !== false) {
         const modules = expansion.ai ? project.aiUtilizeBlocks : project.expansionBlocks;
         if (!modules.includes(expansion.module)) {
           add(`${path}: ${block.type} 에 필요한 '${expansion.module}' 모듈이 프로젝트에 없습니다.`);

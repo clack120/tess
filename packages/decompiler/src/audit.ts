@@ -1,5 +1,6 @@
 import { codeChanges } from './exact.ts';
 import { named } from './naming.ts';
+import { ENTRY_NORMALIZATION, SERVER_PROJECT_FIELDS, entryCoordinate, entryListItems, entryTableRows } from './entry-normal.ts';
 import type { RawEntity, TarEntry } from './types.ts';
 
 export { functionBlocks, functionLabel, named } from './naming.ts';
@@ -32,6 +33,38 @@ function omit(value: RawEntity, keys: string[]): RawEntity {
   return result;
 }
 
+// A text box's own fields matter; a sprite's `font` is rebuilt on every save (class/entity.js:665-690).
+function normalEntity(object: RawEntity): RawEntity | undefined {
+  if (!object.entity || typeof object.entity !== 'object') return object.entity;
+  return object.objectType === 'textBox' ? object.entity : omit(object.entity, ['font']);
+}
+
+function normalPicture(picture: RawEntity): RawEntity {
+  const result = omit(picture, ['id', 'fileurl', 'filename', 'pngurl', '_id', 'scale', 'thumbUrl']);
+  if (result.dimension && typeof result.dimension === 'object') result.dimension = omit(result.dimension, ['scaleX', 'scaleY', 'type']);
+  result.imageType ??= 'png';
+  return result;
+}
+
+function normalVariable(item: RawEntity, object: unknown): RawEntity {
+  const result: RawEntity = { ...omit(item, ['id', '_id', 'array']), object };
+  if (item.variableType === 'list') {
+    result.array = entryListItems(item);
+    delete result.value;
+  }
+  if (item.variableType === 'answer') delete result.name;
+  // What Entry holds after loading the variable (class/variable/variable.js:71-79, slideVariable.js, variable.js:564-590).
+  if ('visible' in item) result.visible = item.visible || typeof item.visible === 'boolean' ? item.visible : true;
+  for (const axis of ['x', 'y']) if (axis in item) result[axis] = entryCoordinate(item[axis]);
+  if (item.variableType === 'slide') {
+    result.minValue = item.minValue || 0;
+    result.maxValue = item.maxValue || 100;
+  }
+  // The engine rewrites the timer and the answer when it runs, so a saved 0 and "0" are one state.
+  if (['timer', 'answer'].includes(item.variableType) && Number.isFinite(Number(item.value)) && item.value !== '') result.value = Number(item.value);
+  return result;
+}
+
 function snapshot(project: RawEntity) {
   const refs = new Map<string, string>();
   const index = (items: RawEntity[], kind: string, name: (item: RawEntity) => string) => {
@@ -41,7 +74,8 @@ function snapshot(project: RawEntity) {
   };
   const scenes = index(project.scenes ?? [], 'scene', item => String(item.name));
   const objects = index(project.objects ?? [], 'object', item => `${refs.get(item.scene) ?? item.scene}/${item.name}`);
-  const variables = index(project.variables ?? [], 'variable', item => `${refs.get(item.object) ?? item.object}/${item.variableType}/${item.name}`);
+  // The answer variable is renamed to the editor language on load, so its name cannot tell two apart.
+  const variables = index(project.variables ?? [], 'variable', item => `${refs.get(item.object) ?? item.object}/${item.variableType}/${item.variableType === 'answer' ? '' : item.name}`);
   const messages = index(project.messages ?? [], 'signal', item => String(item.name));
   const tables = index(project.tables ?? [], 'table', item => String(item.name));
   // Functions are matched by position: the decompiler keeps their order, and names may be missing or repeated.
@@ -62,27 +96,30 @@ function snapshot(project: RawEntity) {
   }
 
   const remap = (id: unknown) => typeof id === 'string' ? refs.get(id) ?? id : id;
-  const value = omit(project, ['objects', 'variables', 'functions', 'messages', 'tables', 'scenes']);
+  const value = omit(project, ['objects', 'variables', 'functions', 'messages', 'tables', 'scenes', ...SERVER_PROJECT_FIELDS]);
+  for (const key of ['expansionBlocks', 'aiUtilizeBlocks', 'hardwareLiteBlocks']) value[key] ??= [];
   if (project.interface) value.interface = { ...project.interface, object: remap(project.interface.object) };
-  value.scenes = scenes.map(({ item }) => omit(item, ['id']));
-  value.messages = messages.map(({ item }) => omit(item, ['id']));
+  value.scenes = scenes.map(({ item }) => omit(item, ['id', '_id']));
+  value.messages = messages.map(({ item }) => omit(item, ['id', '_id']));
   value.variableOrder = variables.filter(({ item }) => !['timer', 'answer'].includes(item.variableType)).map(({ key }) => key);
-  value.variables = Object.fromEntries(variables.map(({ item, key }) => [key, { ...omit(item, ['id']), object: remap(item.object) }]));
-  value.tables = Object.fromEntries(tables.map(({ item, key }) => [key, { ...omit(item, ['id']), object: remap(item.object) }]));
+  value.variables = Object.fromEntries(variables.map(({ item, key }) => [key, normalVariable(item, remap(item.object))]));
+  value.tables = Object.fromEntries(tables.map(({ item, key }) => [key, {
+    ...omit(item, ['id', '_id', '__v', 'created', 'updated', 'type', 'user', 'project', 'data']),
+    object: remap(item.object ?? null), data: entryTableRows(item),
+  }]));
   value.objectOrder = Object.fromEntries(scenes.map(({ item, key }) => [key, objects.filter(({ item: obj }) => obj.scene === item.id).map(({ key }) => key)]));
   value.objects = Object.fromEntries(objects.map(({ item, key }) => {
     const own = objectRefs.get(item)!;
     const sprite = { ...item.sprite };
-    for (const kind of ['pictures', 'sounds']) {
-      sprite[kind] = (sprite[kind] ?? []).map((asset: RawEntity) => omit(asset, ['id', 'fileurl', 'filename', 'pngurl']));
-    }
-    return [key, { ...omit(item, ['id', 'script']), scene: remap(item.scene),
+    sprite.pictures = (sprite.pictures ?? []).map(normalPicture);
+    sprite.sounds = (sprite.sounds ?? []).map((asset: RawEntity) => omit(asset, ['id', 'fileurl', 'filename', 'pngurl', '_id']));
+    return [key, { ...omit(item, ['id', '_id', 'active', 'script']), scene: remap(item.scene), entity: normalEntity(item),
       selectedPictureId: own.get(item.selectedPictureId) ?? refs.get(item.selectedPictureId) ?? item.selectedPictureId,
       sprite }];
   }));
   value.functions = Object.fromEntries(functions.map(({ item, key }: { item: RawEntity; key: string }) => {
     const locals = named(item.localVariables ?? [], variable => String(variable.name));
-    return [key, { ...omit(item, ['id', 'content']), localVariables: locals.map(({ item: variable }) => omit(variable, ['id'])) }];
+    return [key, { ...omit(item, ['id', '_id', 'fieldNames', 'content']), localVariables: locals.map(({ item: variable }) => omit(variable, ['id'])) }];
   }));
   return { value, assets };
 }
@@ -98,14 +135,12 @@ function describe(value: unknown): string {
 // Compare saved data directly; source convergence alone cannot detect first-round loss.
 export function compareEntryProjects(before: RawEntity, after: RawEntity, options: ProjectAuditOptions = {}): ProjectAudit {
   const left = snapshot(before), right = snapshot(after);
+  // Entry loads a project without an interface (util/utils.js:130) as it would an empty one.
+  if (left.value.interface == null) { delete left.value.interface; delete right.value.interface; }
   const report: ProjectAudit = {
     counts: { data: 0, metadata: 0, code: 0, layout: 0, asset: 0 }, differences: [], truncated: false,
     checkedAssets: 0, unavailableAssets: 0,
-    excluded: [
-      'generated IDs', 'asset archive paths', 'omitted defaults',
-      'block coordinates other than where a script starts', 'comment coordinates',
-      'a function body stored after its definition block (EntryJS moves it inside on load)',
-    ],
+    excluded: [...ENTRY_NORMALIZATION],
   };
   const limit = Math.max(0, options.maxDifferences ?? 100);
   const add = (kind: ProjectDifference['kind'], path: string, before: unknown, after: unknown) => {

@@ -51,6 +51,7 @@ interface CliOptions {
   sizes?: boolean;
   keepSvg?: boolean;
   noAssets?: boolean;
+  verify?: boolean;
   strict?: boolean;
   rounds?: number;
   report?: string;
@@ -134,6 +135,8 @@ const USAGE = `사용법
   --boost            --entry 실행기의 부스트 모드를 켭니다.
   --no-strict        느슨한 실행을 켭니다. 에러가 난 문장만 빼고 build/run을 계속하고,
                      '주의'를 경고로 올리지 않습니다. 기본값은 strict 입니다.
+  --verify           decompile 이 결과를 다시 컴파일해 원본과 대조하며 다듬습니다(느립니다).
+                     기본은 블록만 보고 정하는 규칙입니다. check 는 항상 대조합니다.
   --rounds <횟수>    .ent check 왕복 검사 횟수 (1~10, 기본 3)
   --report <파일>    .ent check의 원본 대조 결과를 JSON으로 저장합니다.
   --warnings         decompile 진단의 원본 위치·블록 ID와 대처 방법을 표시합니다.
@@ -174,6 +177,7 @@ function parseArgs(argv: string[]) {
     else if (arg === "--sizes") options.sizes = true;
     else if (arg === "--keep-svg") options.keepSvg = true;
     else if (arg === "--no-assets") options.noAssets = true;
+    else if (arg === "--verify") options.verify = true;
     else if (arg === "--strict") options.strict = true;
     else if (arg === "--no-strict") options.strict = false;
     else if (arg === "--rounds") options.rounds = Number(argv[++i]);
@@ -258,7 +262,7 @@ async function runEntCheck(file: string, options: CliOptions): Promise<number> {
   for (let round = 1; round <= rounds; round += 1) {
     let result: DecompileResult;
     try {
-      result = decompileProject(project, entries, { inline: true, strict: options.strict });
+      result = decompileProject(project, entries, { inline: true, strict: options.strict, exact: 'verify' });
     } catch (error) {
       out.log.error(`${round}회차 되돌리기에 실패했습니다: ${(error as Error).message}`);
       out.outro(out.red(`${path.basename(file)}: 손상되거나 지원하지 않는 작품 구조입니다.`));
@@ -705,6 +709,7 @@ async function runDecompile(
       sizes: options.sizes || options.noAssets,
       keepSvg: options.keepSvg,
       strict: options.strict,
+      exact: options.verify ? 'verify' : undefined,
     });
   } catch (error) {
     reading.fail(`되돌리기 실패 — ${(error as Error).message}`);

@@ -142,7 +142,7 @@ export interface UseObjectNode extends Base {
 export interface ProjectFieldNode extends Base {
   type: 'ProjectField';
   field: string;
-  value: StringNode | NumberNode;
+  value: StringNode | NumberNode | BooleanNode;
 }
 
 export interface ProjectNode extends Base {
@@ -189,6 +189,9 @@ export interface CostumeNode extends Base {
   isDefault: boolean;
   width: number | null;
   height: number | null;
+  // The picture type Entry saved when it differs from the file's, and other saved fields as JSON.
+  imageType: string | null;
+  meta: string | null;
   forceId: string | null;
 }
 
@@ -241,6 +244,8 @@ export interface TableChartNode {
   x: Expr | null;
   y: Expr | null;
   series: Expr[];
+  // JSON of chart settings the other options do not name.
+  meta: string | null;
 }
 
 export interface VarDeclNode extends Base {

@@ -172,7 +172,7 @@
         },
         {
           "name": "support.variable.property.etp",
-          "match": "(?<![\\p{L}0-9_])(?:text_strikethrough|effect_brightness|text_underline|effect_color|effect_alpha|sound_volume|text_content|sound_speed|text_italic|draw_color|draw_width|draw_alpha|fill_color|font_color|text_align|line_break|font_size|text_bold|rotation|bg_color|scale_x|scale_y|costume|angle|size|font|way|x|y)(?![\\p{L}0-9_])"
+          "match": "(?<![\\p{L}0-9_])(?:text_strikethrough|effect_brightness|text_underline|effect_color|effect_alpha|sound_volume|text_content|sound_speed|text_italic|draw_color|draw_width|draw_alpha|fill_color|text_label|font_color|text_align|line_break|font_size|text_bold|rotation|bg_color|scale_x|scale_y|costume|angle|size|font|way|x|y)(?![\\p{L}0-9_])"
         },
         {
           "name": "keyword.other.command.etp",

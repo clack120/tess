@@ -3,6 +3,7 @@ import type { ReferenceKind } from '@entropy/core';
 import { entropyNumber, entropyString } from './ident.ts';
 import { blocksToLines } from './stmt.ts';
 import { exprOf } from './expr.ts';
+import { predictRaw } from './predict.ts';
 import type { DecompileContext, RawBlock, RawEntity } from './types.ts';
 
 // The general block form (`@entry.type(args) {statements}`) writes any Entry block
@@ -46,6 +47,7 @@ export function rawField(value: unknown): string {
 export function mustBeRaw(block: RawBlock, ctx: DecompileContext): boolean {
   // The normal syntax has no place for the arguments a function call had before its function changed.
   if (Array.isArray(block._backupParams)) return true;
+  if (ctx.predict && predictRaw(block, ctx)) return true;
   const type = String(block.type ?? '');
   const params = Array.isArray(block.params) ? block.params : [];
   for (let index = 0; index < params.length; index += 1) {

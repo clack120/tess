@@ -15,12 +15,21 @@ const idx = (tokenType: TokenType) => tokenType.tokenTypeIdx!;
 const idxSet = (...tokenTypes: TokenType[]) => new Set(tokenTypes.map(idx));
 
 const PROPERTY_NAMES = new Set([
-  'scale_x', 'scale_y', 'size',
+  'scale_x', 'scale_y', 'scale_ratio_x', 'scale_ratio_y', 'size',
   'text_content', 'text_bold', 'text_italic',
   'text_underline', 'text_strikethrough', 'text_align',
   'font_color', 'font_size', 'font', 'bg_color', 'line_break',
   'draw_color', 'draw_width', 'draw_alpha', 'fill_color',
-  'angle', 'way', 'x', 'y',
+  'angle', 'way', 'x', 'y', 'text_label',
+]);
+
+// Project fields that carry Entry state outside the code: editor layout, the selected object, the stage
+// monitors of the timer and the answer, and the modules that are switched on.
+export const PROJECT_WORDS = new Set([
+  'menu_width', 'canvas_width', 'selected',
+  'timer_name', 'timer_value', 'timer_visible', 'timer_x', 'timer_y',
+  'answer_value', 'answer_visible', 'answer_x', 'answer_y',
+  'expansion_blocks', 'ai_blocks',
 ]);
 
 const ASSIGN_OPERATOR_IDS = new Set(ASSIGN_OPERATORS.map(idx));
@@ -230,6 +239,14 @@ export class EntropyParser extends CstParser {
           $.SUBRULE4($.posExpr, { LABEL: 'series' });
         });
       });
+      // Chart settings the other options do not name (bin, order, id) as a JSON object.
+      $.OPTION5({
+        GATE: () => $.sameLine() && $.LA(1).tokenTypeIdx === AtMeta.tokenTypeIdx,
+        DEF: () => {
+          $.CONSUME(AtMeta);
+          $.CONSUME(RawString, { LABEL: 'meta' });
+        },
+      });
     });
 
     $.RULE('tableColumns', () => {
@@ -294,6 +311,17 @@ export class EntropyParser extends CstParser {
           ALT: () => {
             $.CONSUME(kw.fps, { LABEL: 'field' });
             $.CONSUME(NumberLiteral, { LABEL: 'number' });
+          },
+        },
+        {
+          GATE: () => PROJECT_WORDS.has($.LA(1).image),
+          ALT: () => {
+            $.CONSUME(Identifier, { LABEL: 'field' });
+            $.OR2([
+              { ALT: () => $.CONSUME4(StringLiteral, { LABEL: 'text' }) },
+              { ALT: () => $.SUBRULE($.signedNumber, { LABEL: 'signed' }) },
+              { ALT: () => $.SUBRULE($.booleanLiteral, { LABEL: 'boolean' }) },
+            ]);
           },
         },
       ]);
@@ -430,6 +458,21 @@ export class EntropyParser extends CstParser {
         },
       });
       $.OPTION4(() => $.SUBRULE($.displayName, { LABEL: 'displayName' }));
+      // `type "svg"` is the picture type Entry saved when it differs from the file's own; `@meta` carries other saved fields.
+      $.OPTION5({
+        GATE: () => $.sameLine() && $.LA(1).tokenTypeIdx === Identifier.tokenTypeIdx && $.LA(1).image === 'type',
+        DEF: () => {
+          $.CONSUME(Identifier, { LABEL: 'imageType' });
+          $.CONSUME2(StringLiteral, { LABEL: 'imageTypeValue' });
+        },
+      });
+      $.OPTION6({
+        GATE: () => $.sameLine() && $.LA(1).tokenTypeIdx === AtMeta.tokenTypeIdx,
+        DEF: () => {
+          $.CONSUME(AtMeta);
+          $.CONSUME(RawString, { LABEL: 'meta' });
+        },
+      });
       $.OPTION3(() => $.SUBRULE($.forceId, { LABEL: 'forceId' }));
     });
 

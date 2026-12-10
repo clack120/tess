@@ -59,6 +59,9 @@ export class Context {
   // Blocks written in the general form keep Entry shapes the schema check would refuse.
   rawBlockIds = new Set<string>();
 
+  // The project names its expansion and AI modules itself, so they are not checked against the blocks used.
+  modulesDeclared = false;
+
   errors: CompileDiagnostic[];
 
   warnings: CompileDiagnostic[];

@@ -1,6 +1,7 @@
 import { ProjectReader } from './reader.ts';
-import { positionLine, threadLines } from './raw.ts';
+import { metaString, positionLine, threadLines } from './raw.ts';
 import { normalizeCreate } from './exact.ts';
+import { predictRaw } from './predict.ts';
 import { compileResult, describeRemaining, locateDifferences, seedMarks } from './check.ts';
 import { createCompileCache } from '../../compiler/src/index.ts';
 import { imageSize } from '../../compiler/src/assets.ts';
@@ -11,7 +12,7 @@ import {
 } from '@entropy/core';
 import { blocksToLines, commentLines, indent, functionDeclarationLines, colorExpr } from './stmt.ts';
 import type {
-  DecompileContext, DecompileOptions, DecompileResult, PassState,
+  BlockSlot, DecompileContext, DecompileOptions, DecompileResult, PassState,
   FunctionField, FunctionLocal, RawBlock, RawEntity,
   ResourceInfo, TableInfo, TarEntry, VarInfo,
 } from './types.ts';
@@ -74,6 +75,10 @@ function hasTag(bytes: Uint8Array, name: string): boolean {
   return false;
 }
 
+// The picture type the compiler gives a file by its extension (assets.ts), and the dimension fields that are not carried as extras.
+const IMAGE_TYPES: Record<string, string> = { '.png': 'png', '.jpg': 'jpg', '.jpeg': 'jpg', '.gif': 'gif', '.svg': 'svg', '.bmp': 'bmp' };
+const DIMENSION_KEYS = new Set(['width', 'height', 'scaleX', 'scaleY', 'type']);
+
 const PAINT_CANVAS = { width: 960, height: 540 };
 // Allow this size difference when comparing vectors with saved dimensions.
 const SIZE_SLACK = 1;
@@ -129,6 +134,36 @@ function declaresLocal(ctx: DecompileContext, id: string): boolean {
 
 const EXACT_PASSES = 20;
 
+// Record where every block sits, for the rules that need the parent, and switch the rules on.
+function indexParents(project: RawEntity, state: PassState): void {
+  const parents = new WeakMap<object, BlockSlot>();
+  const pending: RawBlock[] = [];
+  for (const [key] of [['objects'], ['functions']] as const) {
+    for (const owner of project[key] ?? []) {
+      let threads: RawBlock[][];
+      try { threads = state.reader.read(owner); } catch { continue; }
+      for (const thread of threads) pending.push(...thread);
+    }
+  }
+  while (pending.length) {
+    const block = pending.pop()!;
+    if (!block || typeof block !== 'object') continue;
+    const visit = (child: unknown, slot: number) => {
+      if (child && typeof child === 'object' && !Array.isArray(child)) {
+        parents.set(child, { parent: block, slot });
+        pending.push(child as RawBlock);
+      }
+    };
+    (Array.isArray(block.params) ? block.params : []).forEach((param: unknown, index: number) => visit(param, index));
+    (Array.isArray(block._backupParams) ? block._backupParams : []).forEach((param: unknown, index: number) => visit(param, 100 + index));
+    for (const list of Array.isArray(block.statements) ? block.statements : []) {
+      if (Array.isArray(list)) for (const child of list) visit(child, -1);
+    }
+  }
+  state.parents = parents;
+  state.predict = true;
+}
+
 // Decompile, compile the result again, and write what would come back different in the
 // general form, until the rebuilt scripts and functions equal the original exactly.
 function decompileExact(project: RawEntity, entries: TarEntry[], options: DecompileOptions): DecompileResult {
@@ -140,10 +175,12 @@ function decompileExact(project: RawEntity, entries: TarEntry[], options: Decomp
   const clock = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now();
   const debug = typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_EXACT;
   let t0 = clock();
-  if (options.exact !== false) seedMarks(project, state);
+  const mode = options.exact === false ? 'none' : options.exact === 'predict' || options.exact === undefined ? 'predict' : 'verify';
+  if (mode !== 'none') seedMarks(project, state);
+  if (mode === 'predict') indexParents(project, state);
   let result = run();
   if (debug) console.error(`first decompile ${(clock() - t0).toFixed(0)} ms`);
-  if (options.exact === false) return result;
+  if (mode !== 'verify') return result;
   for (let pass = 0; pass < EXACT_PASSES; pass += 1) {
     t0 = clock();
     state.cache ??= createCompileCache();
@@ -255,6 +292,10 @@ function decompileProjectUnchecked(
     lines.push(`  learning_json ${entropyString(JSON.stringify(project.learning))}`);
   }
   lines.push(`  fps ${entropyNumber(project.speed ?? 60)}`);
+  append(lines, entryStateLines(project, ctx));
+  // The modules Entry switched on, written after the code is known: a project that uses a module block without
+  // listing it would otherwise get the module from the compiler.
+  const moduleLinesAt = lines.length;
   lines.push('end');
   lines.push('');
 
@@ -287,6 +328,13 @@ function decompileProjectUnchecked(
   }
   section('func.etp', functions);
 
+  const modules = (items: unknown) => (Array.isArray(items) ? items : []).map(String).join(',');
+  if (modules(project.expansionBlocks) || modules(project.aiUtilizeBlocks) || ctx.usesModules) {
+    lines.splice(moduleLinesAt, 0,
+      `  expansion_blocks ${entropyString(modules(project.expansionBlocks))}`,
+      `  ai_blocks ${entropyString(modules(project.aiUtilizeBlocks))}`);
+  }
+
   const strict = options.strict === true;
   return {
     diagnostics: ctx.diagnostics.map(item => strict && item.severity === 'notice' ? { ...item, severity: 'warning' as const } : item),
@@ -298,6 +346,38 @@ function decompileProjectUnchecked(
     name: project.name ?? 'project',
     ...(withRows ? {} : { tableRows: heldRows }),
   };
+}
+
+// Entry state the code does not hold: editor layout, the selected object, the stage monitors of the
+// timer and the answer (the compiler gives both the defaults below), and the modules that are switched on.
+function entryStateLines(project: RawEntity, ctx: DecompileContext): string[] {
+  const lines: string[] = [];
+  const state = project.interface && typeof project.interface === 'object' ? project.interface : {};
+  if (Number.isFinite(state.menuWidth) && state.menuWidth !== 280) lines.push(`  menu_width ${entropyNumber(state.menuWidth)}`);
+  if (Number.isFinite(state.canvasWidth) && state.canvasWidth !== 480) lines.push(`  canvas_width ${entropyNumber(state.canvasWidth)}`);
+  const first = (project.objects ?? [])[0];
+  if (typeof state.object === 'string' && state.object !== first?.id) {
+    const info = ctx.objectsById.get(state.object);
+    // An id of an object that is gone stays as saved: Entry selects nothing for it.
+    lines.push(`  selected ${entropyString(info ? info.identifier : `=${state.object}`)}`);
+  }
+  for (const kind of ['timer', 'answer']) {
+    const monitor = (project.variables ?? []).find((variable: RawEntity) => variable.variableType === kind);
+    if (!monitor) continue;
+    const place = kind === 'timer' ? { x: 134, y: -70 } : { x: 150, y: -100 };
+    // Entry shows a monitor unless `visible` is false, and keeps a position of 0 as none (class/variable/variable.js:71-79).
+    const visible = typeof monitor.visible === 'boolean' || monitor.visible ? Boolean(monitor.visible) : true;
+    if (kind === 'timer' && monitor.name !== '초시계') lines.push(`  timer_name ${entropyString(monitor.name ?? '')}`);
+    // A saved 0 and "0" are the same state: the engine rewrites both when it runs.
+    if (monitor.value !== undefined && monitor.value !== null && Number(monitor.value) !== 0) {
+      lines.push(`  ${kind}_value ${entropyLiteral(monitor.value)}`);
+    }
+    if (visible) lines.push(`  ${kind}_visible true`);
+    const x = Number(monitor.x) || 0, y = Number(monitor.y) || 0;
+    if (x !== place.x) lines.push(`  ${kind}_x ${entropyNumber(x)}`);
+    if (y !== place.y) lines.push(`  ${kind}_y ${entropyNumber(y)}`);
+  }
+  return lines;
 }
 
 function sourceFile(ctx: DecompileContext, path: string, lines: string[]): void {
@@ -348,7 +428,8 @@ function reviveDanglingVariables(project: RawEntity, ctx: DecompileContext, used
   for (const [ids, isList] of kinds) {
     for (const id of ids) {
       if (ctx.varsById.has(id) || declaresLocal(ctx, id)) continue;
-      if (ctx.dropSynthetic.has(id)) continue;
+      // The rules write every reference to a deleted variable as a literal id, so no stand-in is needed.
+      if (ctx.dropSynthetic.has(id) || ctx.predict) continue;
       const identifier = safeIdentifier(`_missing_${isList ? 'list' : 'var'}_${id}`, usedNames, 'missing');
       const source = isList ? { name: identifier, array: [] } : { name: identifier, value: 0 };
       const info = { identifier, isList, objectId: null, source };
@@ -427,6 +508,9 @@ function buildContext(
     synthetic: options.passState?.synthetic ?? new Map(),
     dropSynthetic: options.passState?.dropSynthetic ?? new Set(),
     rawEntities: options.passState?.rawEntities ?? new Set(),
+    predict: options.passState?.predict === true,
+    guard: null,
+    parents: options.passState?.parents ?? null,
     diagnostics: [],
     currentBlock: null,
     warn(message, details = {}) { report('warning', message, details); },
@@ -445,6 +529,7 @@ function buildContext(
     scenesById: new Map(),
     functionsById: new Map(),
     objectScale: null,
+    usesModules: false,
     spriteScripts: false,
     scaleById: new Map(),
     picturesById: new Map(),
@@ -816,6 +901,8 @@ function preserveDataIds(project: RawEntity, ctx: DecompileContext): void {
   }
 }
 
+const CHART_KEYS = new Set(['type', 'title', 'xIndex', 'yIndex', 'categoryIndexes']);
+
 // Convert zero-based Entry chart columns to one-based Entropy columns.
 function chartLine(chart: RawEntity): string {
   const column = (value: unknown) => Number(value ?? -1) + 1;
@@ -827,6 +914,8 @@ function chartLine(chart: RawEntity): string {
     .map((index: unknown) => column(index))
     .filter((index: number) => index > 0);
   if (series.length) parts.push(`series ${series.join(', ')}`);
+  const extras = Object.fromEntries(Object.entries(chart).filter(([key]) => !CHART_KEYS.has(key)));
+  if (Object.keys(extras).length) parts.push(`@meta ${metaString(extras)}`);
   return `  ${parts.join(' ')}`;
 }
 
@@ -893,7 +982,8 @@ function declarationLine(info: VarInfo, indentLevel = 0, positions = false): str
     return lines;
   }
   const range = source.variableType === 'slide'
-    ? ` from ${entropyNumber(Number(source.minValue) || 0)} to ${entropyNumber(Number(source.maxValue) || 0)}`
+    // Entry keeps the bounds as saved, text or number, and fills in 0 and 100 when they are empty (class/variable/variable.js:564-590).
+    ? ` from ${entropyLiteral(source.minValue || 0)} to ${entropyLiteral(source.maxValue || 100)}`
     : '';
   return [`${pad}${scope}var ${info.identifier}${named}${owner} = ${entropyLiteral(source.value)}${range}${shown}${at}${order}`];
 }
@@ -957,7 +1047,12 @@ function objectFragmentLines(object: RawEntity, ctx: DecompileContext, isText: b
     const filePart = picInfo.relativePath ?? (picture.fileurl ?? `${picInfo.identifier}.png`);
     const namePart = displayNamePart(picInfo.identifier, picture.name);
     const forcePart = ctx.forcedIds.has(picture.id) ? ` force id ${entropyString(picture.id)}` : '';
-    resources.push(`${isDefault ? 'default costume' : 'costume'} ${picInfo.identifier} ${entropyString(filePart)}${sizePart}${namePart}${forcePart}`);
+    // The picture type Entry saved, when the file's own would give another; other fields of the saved dimension.
+    const fileType = IMAGE_TYPES[extnameOf(filePart).toLowerCase()] ?? 'png';
+    const typePart = String(picture.imageType || 'png') !== fileType ? ` type ${entropyString(String(picture.imageType || 'png'))}` : '';
+    const dimensionExtras = Object.fromEntries(Object.entries(picture.dimension ?? {}).filter(([key]) => !DIMENSION_KEYS.has(key)));
+    const metaPart = Object.keys(dimensionExtras).length ? ` @meta ${metaString({ dimension: dimensionExtras })}` : '';
+    resources.push(`${isDefault ? 'default costume' : 'costume'} ${picInfo.identifier} ${entropyString(filePart)}${sizePart}${namePart}${typePart}${metaPart}${forcePart}`);
   }
   for (const sound of object.sprite?.sounds ?? []) {
     const sndInfo = ctx.resourcesByObject.get(object.id)!.sounds.get(sound.id);
@@ -1055,8 +1150,15 @@ function objectPropertyLines(object: RawEntity, isText: boolean, indentLevel: nu
   if (entity.y) lines.push(`${pad}y = ${entropyNumber(entity.y)}`);
   if (entity.rotation) lines.push(`${pad}angle = ${entropyNumber(entity.rotation)}`);
   if (entity.direction !== undefined && entity.direction !== 90) lines.push(`${pad}way = ${entropyNumber(entity.direction)}`);
-  if (entity.scaleX !== undefined && entity.scaleX !== 1) lines.push(`${pad}scale_x = ${entropyNumber(scalePercent(entity.scaleX))}`);
-  if (entity.scaleY !== undefined && entity.scaleY !== 1) lines.push(`${pad}scale_y = ${entropyNumber(scalePercent(entity.scaleY))}`);
+  for (const axis of ['X', 'Y']) {
+    const ratio = entity[`scale${axis}`];
+    if (ratio === undefined || ratio === 1) continue;
+    const percent = scalePercent(ratio);
+    // Some saved scales (1/3) are not any percentage divided by 100; those are written as the ratio itself.
+    lines.push(percent / 100 === ratio
+      ? `${pad}scale_${axis.toLowerCase()} = ${entropyNumber(percent)}`
+      : `${pad}scale_ratio_${axis.toLowerCase()} = ${entropyNumber(ratio)}`);
+  }
   if (!isText) {
     append(lines, centerLine(object, pad));
     const pictures = (object.sprite?.pictures ?? []) as RawEntity[];
@@ -1071,6 +1173,8 @@ function objectPropertyLines(object: RawEntity, isText: boolean, indentLevel: nu
     // Match Entry's initial text selection even when the two saved fields differ.
     const text = entity.text || object.text || object.name;
     if (text) lines.push(`${pad}text_content = ${entropyString(text)}`);
+    // Entry keeps the object's own text apart from the entity's (class/object.js:21, 606).
+    if (typeof object.text === 'string' && object.text !== (text || '')) lines.push(`${pad}text_label = ${entropyString(object.text)}`);
     const font = parseFont(entity.font);
     // If Entry could not read fontSize, recover the canvas fallback from the font string.
     const fontSize = entity.fontSize || font.size;
@@ -1128,7 +1232,7 @@ function eventLines(thread: RawBlock[] | undefined, ctx: DecompileContext, inden
     .reduce<string[]>((acc) => indent(acc), lines);
   // A thread the event syntax cannot hold is written block by block.
   const written = () => [...threadLines(thread, ctx).map(line => (line === '' ? line : `${pad}${line}`)), ''];
-  if (!thread.length || ctx.rawThreads.has(thread)) return written();
+  if (!thread.length || ctx.rawThreads.has(thread) || ctx.rawBlocks.has(thread[0]!) || (ctx.predict && predictRaw(thread[0]!, ctx))) return written();
   const [hat, ...rest] = thread;
 
   // Event notes belong to the hat block.

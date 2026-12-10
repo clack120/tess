@@ -12,6 +12,7 @@ import { applyCreateMeta, applyEntityMeta, compileRawBlock, compileRawThread } f
 import { KEY_CODES, STORE_PREFIX, keyCodeOf, compactLargeProject, PROJECT_JSON_LIMIT } from '@entropy/core';
 import { didYouMean } from '@entropy/core';
 import { createCodeFrame, validate } from '@entropy/parser';
+import type { Node } from '@entropy/parser';
 import { isAutoParamName } from '@entropy/core';
 import type {
   AssignNode, CostumeNode, EventNode, FunctionDeclNode, Expr, ListDeclNode, ObjectNode,
@@ -119,7 +120,7 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
       help: '큰 정적 리스트와 반복 생성된 블록부터 줄이세요. 저장 문서의 다른 필드와 저장 형식이 차지하는 용량은 작품과 계정마다 다르므로 이 기준 이하에서도 저장에 실패할 수 있습니다. .ent 압축 크기와 자산 크기는 별개입니다.',
     });
   }
-  const verificationProblems = checks ? verifyEntryProject(project, { references: false, rawBlockIds: ctx.rawBlockIds }) : [];
+  const verificationProblems = checks ? verifyEntryProject(project, { references: false, rawBlockIds: ctx.rawBlockIds, modules: !ctx.modulesDeclared }) : [];
   for (const problem of verificationProblems) {
     ctx.error(program, `엔트리에서 안전하게 열 수 없는 작품이 만들어졌습니다: ${problem}`, {
       code: 'E9001',
@@ -247,7 +248,8 @@ function chartSpec(
     if (index === null) return null;
     categoryIndexes.push(index);
   }
-  return { type: chart.kind, title: chart.title ?? '', xIndex, yIndex, categoryIndexes };
+  const extra = jsonObject(chart.meta, node, ctx);
+  return { ...extra, type: chart.kind, title: chart.title ?? '', xIndex, yIndex, categoryIndexes };
 }
 
 function collectTable(node: TableDeclNode, ctx: Context): EntryTable | null {
@@ -361,7 +363,7 @@ function makeVariable(
   const min = constantOf(node.range.min, ctx);
   const max = constantOf(node.range.max, ctx);
   if (min === null || max === null) return null;
-  if (isNaN(Number(min)) || isNaN(Number(max))) {
+  if (typeof min === 'boolean' || typeof max === 'boolean' || isNaN(Number(min)) || isNaN(Number(max))) {
     ctx.error(node, '슬라이더의 최솟값과 최댓값은 숫자여야 합니다.');
     return null;
   }
@@ -369,8 +371,9 @@ function makeVariable(
     ...base,
     value,
     variableType: 'slide',
-    minValue: Number(min),
-    maxValue: Number(max),
+    // Entry keeps the bounds as saved (text or number): it assigns the maximum to a value that goes past it.
+    minValue: min,
+    maxValue: max,
   };
 }
 
@@ -484,6 +487,16 @@ function resourceId(member: CostumeNode | SoundNode, ctx: Context): string | nul
   return member.forceId;
 }
 
+// The object a `@meta '{...}'` text holds; anything else is reported.
+function jsonObject(text: string | null | undefined, node: Node, ctx: Context): Record<string, any> | null {
+  if (text === null || text === undefined) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, any>;
+  } catch { /* reported below */ }
+  return ctx.error(node, '@meta 에는 JSON 객체 문자열을 넣어야 합니다.');
+}
+
 function collectObjectMembers(object: CompiledObject, ctx: Context) {
   ctx.object = object;
 
@@ -494,6 +507,10 @@ function collectObjectMembers(object: CompiledObject, ctx: Context) {
           id: resourceId(member, ctx) ?? ctx.newId(), file: member.file, name: member.displayName ?? member.id,
           width: member.width, height: member.height,
         }, ctx, member);
+        // `type` and `@meta` restore what Entry saved when it differs from what the file alone says.
+        if (member.imageType !== null) asset.imageType = member.imageType;
+        const meta = jsonObject(member.meta, member, ctx);
+        if (meta?.dimension && typeof meta.dimension === 'object') Object.assign(asset.dimension ??= { width: 100, height: 100 }, meta.dimension);
         object.pictures.set(member.id, asset);
         if (member.isDefault || !object.defaultPicture) object.defaultPicture = asset;
         break;
@@ -866,7 +883,43 @@ function assemble(program: ProgramNode, ctx: Context, options: CompileOptions): 
 
   const objects = ctx.objects.map((object) => buildObject(object, ctx));
   ctx.variables.sort((a, b) => (ctx.variableOrder.get(a.id) ?? Infinity) - (ctx.variableOrder.get(b.id) ?? Infinity));
-  addSystemVariables(ctx);
+
+  // Project fields that restore Entry state outside the code (see PROJECT_WORDS in the parser).
+  const typed = <T extends string | number | boolean>(name: string, kind: 'string' | 'number' | 'boolean'): T | undefined => {
+    const value = fields.get(name);
+    if (!value) return undefined;
+    const given = value.type === 'String' ? 'string' : value.type === 'Number' ? 'number' : 'boolean';
+    if (given === kind) return value.value as T;
+    ctx.error(value, `${name} 에는 ${kind === 'string' ? '문자열' : kind === 'number' ? '숫자' : 'true 또는 false'}를 써야 합니다.`);
+    return undefined;
+  };
+  const monitor = (kind: 'timer' | 'answer'): EntryVariable => {
+    const value = fields.get(`${kind}_value`);
+    return {
+      name: kind === 'timer' ? typed<string>('timer_name', 'string') ?? '초시계' : '대답',
+      id: ctx.newId(),
+      visible: typed<boolean>(`${kind}_visible`, 'boolean') ?? false,
+      value: value && value.type !== 'Boolean' ? value.value : 0,
+      variableType: kind,
+      isCloud: false, isRealTime: false, cloudDate: false, object: null,
+      x: typed<number>(`${kind}_x`, 'number') ?? (kind === 'timer' ? 134 : 150),
+      y: typed<number>(`${kind}_y`, 'number') ?? (kind === 'timer' ? -70 : -100),
+    };
+  };
+  ctx.variables.push(monitor('timer'), monitor('answer'));
+
+  // A project that names its modules gets exactly those, as Entry saved them; otherwise they follow from the blocks used.
+  const moduleList = (name: string, inferred: Set<string>): string[] => {
+    const text = typed<string>(name, 'string');
+    if (text === undefined) return [...inferred];
+    ctx.modulesDeclared = true;
+    return text.split(',').map((item) => item.trim()).filter(Boolean);
+  };
+  const selected = typed<string>('selected', 'string');
+  // `=id` is the saved id of an object that is no longer there.
+  const selectedId = selected === undefined ? objects[0]?.id
+    : selected.startsWith('=') ? selected.slice(1) : ctx.objectByName.get(selected)?.id;
+  if (selected !== undefined && !selectedId) ctx.error(fields.get('selected')!, `선택된 오브젝트 '${selected}' 를 찾을 수 없습니다.`);
 
   const project: EntryProject = {
     objects,
@@ -883,10 +936,14 @@ function assemble(program: ProgramNode, ctx: Context, options: CompileOptions): 
     })),
     tables: ctx.tables,
     speed: numberField('fps') ?? 60,
-    interface: { menuWidth: 280, canvasWidth: 480, object: objects[0]?.id ?? null },
-    expansionBlocks: [...ctx.expansionBlocks],
+    interface: {
+      menuWidth: typed<number>('menu_width', 'number') ?? 280,
+      canvasWidth: typed<number>('canvas_width', 'number') ?? 480,
+      object: selectedId ?? null,
+    },
+    expansionBlocks: moduleList('expansion_blocks', ctx.expansionBlocks),
     // Entry initializes AI modules only when project.aiUtilizeBlocks lists them.
-    aiUtilizeBlocks: [...ctx.aiUtilizeBlocks],
+    aiUtilizeBlocks: moduleList('ai_blocks', ctx.aiUtilizeBlocks),
     hardwareLiteBlocks: [],
     externalModules: [],
     externalModulesLite: [],
@@ -942,8 +999,9 @@ function buildObject(object: CompiledObject, ctx: Context): EntryObject {
   const isText = object.kind === 'text';
   const picture = object.defaultPicture;
   const size = number('size', null);
-  const scaleX = number('scale_x', size ?? 100) / 100;
-  const scaleY = number('scale_y', size ?? 100) / 100;
+  // A percentage divided by 100 cannot give every saved scale (1/3, for one), so the ratio can be given as it was saved.
+  const scaleX = number('scale_ratio_x', null) ?? number('scale_x', size ?? 100) / 100;
+  const scaleY = number('scale_ratio_y', null) ?? number('scale_y', size ?? 100) / 100;
 
   const entity: EntryEntity = {
     x: number('x', 0),
@@ -1011,7 +1069,8 @@ function buildObject(object: CompiledObject, ctx: Context): EntryObject {
       width: object.boxSize?.width ?? Math.max(text.length * fontSize * 0.85, fontSize),
       height: object.boxSize?.height ?? Math.round(fontSize * 1.1),
     });
-    result.text = text;
+    // The object's own text, which Entry keeps apart from the entity's; it follows the displayed text unless named.
+    result.text = string('text_label', text);
   } else {
     result.selectedPictureId = picture?.id ?? null;
     if (!picture) ctx.warn(object.node, `오브젝트 '${object.key}' 에 모양(costume)이 없습니다.`);
@@ -1020,14 +1079,3 @@ function buildObject(object: CompiledObject, ctx: Context): EntryObject {
   return result;
 }
 
-// Entry stores the timer and answer alongside variables.
-function addSystemVariables(ctx: Context) {
-  ctx.variables.push({
-    name: '초시계', id: ctx.newId(), visible: false, value: 0, variableType: 'timer',
-    isCloud: false, isRealTime: false, cloudDate: false, object: null, x: 134, y: -70,
-  });
-  ctx.variables.push({
-    name: '대답', id: ctx.newId(), visible: false, value: 0, variableType: 'answer',
-    isCloud: false, isRealTime: false, cloudDate: false, object: null, x: 150, y: -100,
-  });
-}

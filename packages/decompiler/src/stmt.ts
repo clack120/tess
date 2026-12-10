@@ -1,8 +1,10 @@
-import { exprOf, conditionOf, isJudgement, targetName, externalFuncLocal } from "./expr.ts";
+import { GeneralForm, exprOf, conditionOf, isJudgement, targetName, externalFuncLocal } from "./expr.ts";
 import { normalizeCreate } from "./exact.ts";
+import { predictEntity, predictHeader } from "./predict.ts";
 import { metaString, mustBeRaw, anyMarked, createExtras, entityExtras, positionLine, rawStatement, rawWhole, threadLines } from "./raw.ts";
 import {
   append,
+  isModuleBlock,
   entropyString,
   entropyNumber,
   entropyComment,
@@ -201,13 +203,22 @@ function discardedCall(block: any, ctx: DecompileContext): any | null {
 }
 
 function statementLines(block: any, ctx: DecompileContext): string[] {
-  const previous = ctx.currentBlock;
+  const previous = ctx.currentBlock, guard = ctx.guard;
   ctx.currentBlock = block;
+  ctx.guard = null;
   try {
     if (ctx.rawBlocks.has(block) || mustBeRaw(block, ctx)) return rawStatement(block, ctx);
-    return renderStatement(block, ctx);
+    if (isModuleBlock(block.type)) ctx.usesModules = true;
+    ctx.guard = block;
+    try {
+      return renderStatement(block, ctx);
+    } catch (error) {
+      if (!(error instanceof GeneralForm) || error.block !== block) throw error;
+      ctx.guard = null;
+      return rawStatement(block, ctx);
+    }
   }
-  finally { ctx.currentBlock = previous; }
+  finally { ctx.currentBlock = previous; ctx.guard = guard; }
 }
 
 function renderStatement(block: any, ctx: DecompileContext): string[] {
@@ -789,11 +800,12 @@ export function functionDeclarationLines(
       if (thread !== createThread) extraLines.push(...indent(threadLines(thread, ctx)));
     }
     // A header or definition block that would not compile back as it was is written verbatim.
-    if (fn.entity && ctx.rawEntities.has(fn.entity)) entity = ` @entity ${metaString(entityExtras(fn.entity))}`;
+    if (fn.entity && (ctx.rawEntities.has(fn.entity) || (ctx.predict && predictEntity(fn.entity, createBlock)))) entity = ` @entity ${metaString(entityExtras(fn.entity))}`;
     // The compiler writes the definition stack first; one that was not first says where it was.
     const threadIndex = createThread ? content.indexOf(createThread) : 0;
-    if (ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks) || threadIndex > 0) {
-      if (p[0] && typeof p[0] === "object" && (ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks))) header = ` @header ${rawWhole(p[0], ctx)}`;
+    const headerRaw = ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks) || (ctx.predict && predictHeader(createBlock, fn));
+    if (headerRaw || threadIndex > 0) {
+      if (p[0] && typeof p[0] === "object" && headerRaw) header = ` @header ${rawWhole(p[0], ctx)}`;
       create = ` @create ${metaString({ ...createExtras(createBlock), ...(threadIndex > 0 ? { threadIndex } : {}) })}`;
     }
   } finally {

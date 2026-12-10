@@ -115,6 +115,7 @@ export const OPTION_KEYWORDS = new Set(["red", "green", "blue"]);
 
 export const TEXT_ONLY_PROPERTIES = new Set([
   "text_content",
+  "text_label",
   "font",
   "font_color",
   "bg_color",

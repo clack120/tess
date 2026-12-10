@@ -1,4 +1,4 @@
-import { BUILTIN_NAMES } from '@entropy/core';
+import { BUILTIN_NAMES, expansionBlock } from '@entropy/core';
 import { UNUSABLE_AS_NAME } from '@entropy/parser';
 import type { DecompileContext, ResourceInfo } from './types.ts';
 
@@ -106,4 +106,15 @@ export function entropyLiteral(value: unknown): string {
 // Push items separately to avoid the engine's argument limit on large projects.
 export function append<T>(target: T[], items: Iterable<T>): void {
   for (const item of items) target.push(item);
+}
+
+// Blocks that make the compiler list an expansion or AI module in the project (the compiler's own cases for
+// text to speech, speech to text, the microphone and translation come on top of the expansion blocks).
+const MODULE_BLOCKS = new Set([
+  'read_text', 'read_text_wait_with_block', 'set_tts_property', 'set_visible_speech_to_text', 'speech_to_text_get_value',
+  'speech_to_text_convert', 'timed_speech_to_text_convert', 'check_microphone', 'get_microphone_volume', 'get_translated_string',
+]);
+
+export function isModuleBlock(type: string): boolean {
+  return MODULE_BLOCKS.has(type) || expansionBlock(type) !== null;
 }

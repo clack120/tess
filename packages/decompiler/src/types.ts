@@ -97,9 +97,10 @@ export interface DecompileOptions {
   // Keep original URLs when no bundled-asset reader is available.
   builtinAssets?(fileurl: string): Uint8Array | null;
   strict?: boolean;
-  // Check the result by compiling it again and write blocks that would come back
-  // different in the general form. On by default; false skips the extra compile.
-  exact?: boolean;
+  // How blocks the normal syntax cannot reproduce are found and written in the general form.
+  // 'predict' (default) decides from the blocks alone, without compiling; 'verify' compiles the result again
+  // and corrects it until the code comes back exactly (what `check` relies on); false trusts the normal syntax.
+  exact?: 'predict' | 'verify' | boolean;
   // Internal: state shared by the passes of the exact check.
   passState?: PassState;
   // Omit large row data from text and restore it with restoreTableRows.
@@ -120,11 +121,27 @@ export interface PassState {
   original?: import('./exact.ts').ExactOwner[];
   // Owners (by label) that differed in the last pass; later passes compare only these. Undefined means all.
   dirty?: Set<string>;
+  // Decide the general form by rules (see predict.ts) instead of by compiling.
+  predict?: boolean;
+  // Where each block sits, filled once for the rules that depend on the parent.
+  parents?: WeakMap<object, BlockSlot>;
   // Parsed files of the check's compiles, reused for text that did not change.
   cache?: import('../../compiler/src/types.ts').CompileCache;
 }
 
+export interface BlockSlot {
+  parent: RawBlock;
+  // Index in the parent's params, or 100 + index in its backup params, or -1 in a statement list.
+  slot: number;
+}
+
 export interface DecompileContext {
+  // Set when the rules in predict.ts decide the general form.
+  predict: boolean;
+  // The block being written in the normal syntax, which the rules send to the general form when it reads a value
+  // that is not a block (see `lossy` in expr.ts).
+  guard: RawBlock | null;
+  parents: WeakMap<object, BlockSlot> | null;
   reader: ProjectReader;
   // Blocks and threads written in the general form, found by checking the result.
   rawBlocks: Set<RawBlock>;
@@ -168,6 +185,8 @@ export interface DecompileContext {
   functionOwnerId: string | null;
   // Legacy size blocks need the object's saved scale, expressed as a percentage.
   objectScale: { x: number; y: number } | null;
+  // A block that the compiler lists an expansion or AI module for was written in the normal syntax.
+  usesModules: boolean;
   // Drop sprite text-box operations because Entry ignores them.
   spriteScripts: boolean;
   scaleById: Map<string, { x: number; y: number }>;
