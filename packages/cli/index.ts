@@ -216,7 +216,7 @@ async function runEntCheck(file: string, options: CliOptions): Promise<number> {
     console.error('--rounds 는 1부터 10 사이의 정수여야 합니다.');
     return 2;
   }
-  const { decompileProject, findProjectEntry, readTar, compareEntryProjects } = await import('@entropy/decompiler');
+  const { decompileProject, findProjectEntry, readTar, compareEntryProjects, compareCode } = await import('@entropy/decompiler');
   const { verifyEntryProject } = await import('@entropy/compiler');
   out.begin('check', file);
   let entries: TarEntry[];
@@ -300,7 +300,7 @@ async function runEntCheck(file: string, options: CliOptions): Promise<number> {
       out.outro(out.red(`${path.basename(file)}: ${round}회차 재컴파일 실패`));
       return 1;
     }
-    const problems = verifyEntryProject(compiled.project, { references: false });
+    const problems = verifyEntryProject(compiled.project, { references: false, rawBlockIds: compiled.rawBlockIds });
     if (problems.length > 0) {
       out.log.error(`Entry 스키마 문제 ${problems.length}개\n${problems.join('\n')}`);
       out.outro(out.red(`${path.basename(file)}: ${round}회차 Entry 호환성 실패`));
@@ -312,6 +312,14 @@ async function runEntCheck(file: string, options: CliOptions): Promise<number> {
       return data ? [{ name: asset.target, data }] : [];
     });
     const audit = compareEntryProjects(project, compiled.project, { beforeAssets: entries, afterAssets: rebuiltEntries });
+    // Every block, parameter and statement list must come back exactly, not just equivalently.
+    const exact = compareCode(project, compiled.project, { positions: true });
+    for (const difference of exact.differences) {
+      audit.counts.code += 1;
+      if (audit.differences.length < 100) {
+        audit.differences.push({ kind: 'code', path: `${difference.owner} #${difference.thread} ${difference.path}`, before: difference.reason, after: '' });
+      } else audit.truncated = true;
+    }
     audits.push({ round, audit });
     if (round === 1) {
       out.note(out.details(Object.entries(audit.counts).map(([kind, count]) => [kind, `${count}개`])), '원본 project.json 대조');

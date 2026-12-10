@@ -1,4 +1,6 @@
 import { exprOf, conditionOf, isJudgement, targetName, externalFuncLocal } from "./expr.ts";
+import { normalizeCreate } from "./exact.ts";
+import { metaString, mustBeRaw, anyMarked, createExtras, entityExtras, positionLine, rawStatement, rawWhole, threadLines } from "./raw.ts";
 import {
   append,
   entropyString,
@@ -62,8 +64,9 @@ export function blocksToLines(
 ): string[] {
   const lines: string[] = [];
   for (const block of blocks ?? []) {
-    append(lines, commentLines(block));
-    append(lines, statementLines(block, ctx));
+    // A block in the general form carries its note in @meta.
+    if (!ctx.rawBlocks.has(block)) append(lines, commentLines(block));
+    append(lines, statementLines(block, ctx).flatMap((line) => line.split("\n")));
   }
   return lines;
 }
@@ -96,29 +99,16 @@ function loopBranch(
   }
 }
 
+// Blocks the normal syntax cannot reproduce are written in the general form.
 function unsupported(
   ctx: DecompileContext,
   block: RawBlock | undefined,
 ): string[] {
-  const type = block?.type ?? "(알 수 없음)";
-  ctx.warn(`문장 블록 '${type}' 은(는) 아직 옮길 수 없습니다.`, {
-    code: 'D1002', help: '이 문장은 주석으로 남으며 재컴파일한 작품에서 실행되지 않습니다. 원본 블록을 확인하세요.',
-  });
-  const paramsText = JSON.stringify(summarizeParams(block?.params)).slice(
-    0,
-    200,
-  );
-  return [
-    entropyComment(`[decompile] 지원하지 않는 블록: ${type} params=${paramsText}`),
-  ];
-}
-
-function summarizeParams(params: any[] | undefined) {
-  return (params ?? []).map((p) => {
-    if (p === null || p === undefined) return null;
-    if (typeof p !== "object") return p;
-    return p.type;
-  });
+  if (!block || typeof block !== "object" || typeof block.type !== "string") {
+    ctx.warn("블록이 아닌 값이 스크립트 안에 있어 건너뛰었습니다.", { code: "D1002" });
+    return [];
+  }
+  return rawStatement(block, ctx);
 }
 
 // eslint-disable-next-line complexity
@@ -144,18 +134,6 @@ function slotTrick(param: unknown): string | null {
   if (not?.type !== "boolean_not") return null;
   const inner = not.params?.[1] as RawBlock | undefined;
   return LOOP_TRICK[inner?.type ?? ""] ?? null;
-}
-
-// Read flow blocks in value slots before their parent block.
-function parkedStatement(param: unknown): RawBlock | null {
-  const field = param as RawBlock | undefined;
-  if (
-    field?.type !== "function_field_string" &&
-    field?.type !== "function_field_boolean"
-  )
-    return null;
-  const inner = field.params?.[0] as RawBlock | undefined;
-  return inner && typeof inner === "object" ? inner : null;
 }
 
 // Keep carriers with other side effects because Entry evaluates every input slot.
@@ -225,7 +203,10 @@ function discardedCall(block: any, ctx: DecompileContext): any | null {
 function statementLines(block: any, ctx: DecompileContext): string[] {
   const previous = ctx.currentBlock;
   ctx.currentBlock = block;
-  try { return renderStatement(block, ctx); }
+  try {
+    if (ctx.rawBlocks.has(block) || mustBeRaw(block, ctx)) return rawStatement(block, ctx);
+    return renderStatement(block, ctx);
+  }
   finally { ctx.currentBlock = previous; }
 }
 
@@ -303,10 +284,11 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
       if (ctx.loopDepth === 0) return ["wait false"];
       return [trick];
     }
+    // The compiler accepts break and continue only inside a loop.
     case "stop_repeat":
-      return ["break"];
+      return ctx.loopDepth === 0 ? unsupported(ctx, block) : ["break"];
     case "continue_repeat":
-      return ["continue"];
+      return ctx.loopDepth === 0 ? unsupported(ctx, block) : ["continue"];
     case "restart_project":
       return ["restart"];
     case "stop_run":
@@ -704,12 +686,7 @@ function renderStatement(block: any, ctx: DecompileContext): string[] {
     default: {
       if (block.type.startsWith("func_"))
         return functionCallStatement(block, ctx);
-      // Statements in value slots run before the parent block.
-      const parked = (block.params ?? [])
-        .map(parkedStatement)
-        .filter((inner: RawBlock | null): inner is RawBlock => inner !== null)
-        .flatMap((inner: RawBlock) => statementLines(inner, ctx));
-      return [...parked, ...unsupported(ctx, block)];
+      return unsupported(ctx, block);
     }
   }
 }
@@ -775,6 +752,7 @@ export function functionDeclarationLines(
   createBlock: RawBlock,
   ctx: DecompileContext,
   ownerId: string | null = null,
+  content: RawBlock[][] = [],
 ): string[] {
   const p = createBlock.params ?? [];
   const isValue = createBlock.type === "function_create_value";
@@ -790,6 +768,10 @@ export function functionDeclarationLines(
   ctx.currentBlock = createBlock;
   let body: string[];
   let returnExpr: string | null;
+  let header = "";
+  let create = "";
+  let entity = "";
+  const extraLines: string[] = [];
   try {
     if (isValue && !(createBlock.statements?.[0]?.length)) {
       ctx.notice(`값 함수 '${fn.displayLabel}' 의 실행 본문이 비어 있습니다. EntryJS는 반환 식을 반복 평가할 수 있습니다.`, {
@@ -799,6 +781,17 @@ export function functionDeclarationLines(
     }
     body = indent(blocksToLines(createBlock.statements?.[0] ?? [], ctx));
     returnExpr = isValue ? exprOf(p[3], ctx) : null;
+    // Stacks of the definition other than the definition block itself keep their blocks as they are.
+    const createThread = content.find(thread => thread[0] && normalizeCreate(thread[0], thread) === createBlock);
+    for (const thread of content) {
+      if (thread !== createThread) extraLines.push(...indent(threadLines(thread, ctx)));
+    }
+    // A header or definition block that would not compile back as it was is written verbatim.
+    if (fn.entity && ctx.rawEntities.has(fn.entity)) entity = ` @entity ${metaString(entityExtras(fn.entity))}`;
+    if (ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks)) {
+      if (p[0] && typeof p[0] === "object") header = ` @header ${rawWhole(p[0], ctx)}`;
+      create = ` @create ${metaString(createExtras(createBlock))}`;
+    }
   } finally {
     ctx.inFunction = previousInFunction;
     ctx.functionOwnerId = previousOwner;
@@ -812,9 +805,11 @@ export function functionDeclarationLines(
       `var ${local.name}${displayNamePart(local.name, local.entryName)} = ${entropyLiteral(local.value)}`,
   );
 
+  const createThread = content.find(thread => thread[0] && normalizeCreate(thread[0], thread) === createBlock);
   const lines = [
+    ...(createThread ? positionLine(createThread, ctx) : []),
     ...commentLines(createBlock),
-    `function ${fn.name}(${fn.params.join(", ")})${displayNamePart(fn.name, fn.displayLabel)}${fn.order === undefined ? '' : ` order ${fn.order}`}:`,
+    `function ${fn.name}(${fn.params.join(", ")})${displayNamePart(fn.name, fn.displayLabel)}${fn.order === undefined ? '' : ` order ${fn.order}`}${header}${create}${entity}:`,
     ...indent(locals),
     ...body,
   ];
@@ -822,6 +817,7 @@ export function functionDeclarationLines(
     if (body.length || locals.length) lines.push("");
     lines.push(...indent([`return ${returnExpr}`]));
   }
+  lines.push(...extraLines);
   lines.push("end");
   return lines;
 }

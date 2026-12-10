@@ -2,6 +2,7 @@ import { KEY_CODES, STORE_FLAG_ON, isStoreFlag } from '@entropy/core';
 import { lookup, entropyNumber, entropyString, entropyLiteral, ownsResource, isExactNumber, resourceInfo } from './ident.ts';
 import { isBooleanBlock } from '../../compiler/src/expression.ts';
 import { expansionBlock } from '@entropy/core';
+import { mustBeRaw, rawExpression } from './raw.ts';
 import type { DecompileContext, RawBlock, ResourceInfo } from './types.ts';
 
 // Preserve condition values; an empty Entry slot reads as false.
@@ -98,24 +99,6 @@ function isParamBlock(type: string): boolean {
   return type.startsWith('stringParam_') || type.startsWith('booleanParam_');
 }
 
-const SOUND_PLAY_BLOCKS = new Set([
-  'sound_something_with_block',
-  'sound_something_wait_with_block',
-  'sound_something_second_with_block',
-  'sound_something_second_wait_with_block',
-  'sound_from_to',
-  'sound_from_to_and_wait',
-]);
-
-// Sound probes become 1 because entropy loads all sounds before starting.
-function soundProbe(ctx: DecompileContext, block: RawBlock | undefined): string | null {
-  if (!block?.type || !SOUND_PLAY_BLOCKS.has(block.type)) return null;
-  ctx.notice(
-    `값 자리의 '${block.type}' 은(는) 소리가 다 준비됐는지 보는 자리라 1 로 옮겼습니다.`,
-  );
-  return '1';
-}
-
 // Entry returns 0 for a local ID absent from the running function.
 function funcLocal(ctx: DecompileContext, id: string): string | null {
   const name = ctx.funcLocalName(id);
@@ -138,16 +121,6 @@ export function externalFuncLocal(ctx: DecompileContext, id: string): { name: st
     if (index >= 0) return { name: fn.name, index };
   }
   return null;
-}
-
-function placeholder(ctx: DecompileContext, block: RawBlock | undefined): string {
-  const probe = soundProbe(ctx, block);
-  if (probe !== null) return probe;
-  const type = block?.type ?? '(빈 슬롯)';
-  ctx.warn(`값 블록 '${type}' 은(는) 아직 옮길 수 없습니다.`, {
-    code: 'D1001', help: '이 값은 표시용 문자열로 대체됩니다. 원본 블록을 확인한 뒤 지원되는 식으로 바꾸세요.',
-  });
-  return `"[decompile: ${type}]"`;
 }
 
 class PendingExpression {
@@ -209,7 +182,11 @@ function renderExpression(
 ): string {
   const previous = ctx.currentBlock;
   ctx.currentBlock = block;
-  try { return renderValue(block, ctx, read); }
+  try {
+    // Blocks the normal syntax cannot reproduce are written in the general form.
+    if (ctx.rawBlocks.has(block) || mustBeRaw(block, ctx)) return rawExpression(block, ctx, read);
+    return renderValue(block, ctx, read);
+  }
   finally { ctx.currentBlock = previous; }
 }
 
@@ -218,6 +195,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
   const p = block.params ?? [];
   const at = (i: number) => p[i];
   const condition = (value: any) => value === null || value === undefined ? 'false' : read(value);
+  const raw = () => rawExpression(block, ctx, read);
 
   const classifier = /^(get_predict|is_result)_([1-6])$/.exec(String(block.type));
   if (classifier) {
@@ -225,7 +203,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     const inputs = Array.from({ length: count }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
     if (classifier[1] === 'is_result') {
       const field = at(count * 2);
-      if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return placeholder(ctx, block);
+      if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return raw();
       inputs.push(entropyLiteral(field));
     }
     return `${classifier[1] === 'is_result' ? 'ai_predict_is' : 'ai_predict_class'}(${inputs.join(', ')})`;
@@ -236,7 +214,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     const count = Number(logistic[1]);
     const inputs = Array.from({ length: count }, (_, i) => at(i * 2 + 1) == null ? '0' : read(at(i * 2 + 1)));
     const field = at(count * 2);
-    if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return placeholder(ctx, block);
+    if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return raw();
     inputs.push(entropyLiteral(field));
     return `ai_logistic_probability(${inputs.join(', ')})`;
   }
@@ -269,7 +247,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
   switch (block.type) {
     case 'get_result_info': {
       const field = at(0);
-      if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return placeholder(ctx, block);
+      if (field == null || !['string', 'number', 'boolean'].includes(typeof field)) return raw();
       return `ai_train_info(${entropyLiteral(field)})`;
     }
     case 'get_regression_accuracy': return 'ai_regression_accuracy()';
@@ -278,7 +256,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       const type = entropyString(block.type);
       const id = at(0);
       if (id == null) return `entry_value(${type})`;
-      if (typeof id !== 'string') return placeholder(ctx, block);
+      if (typeof id !== 'string') return raw();
       if (id !== 'null' && ctx.messagesById.has(id)) {
         return `entry_value(${type}, ${entropyString(ctx.messageName(id))})`;
       }
@@ -289,8 +267,14 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       if (typeof at(0) === 'number') return numericValue(at(0));
       if (typeof at(0) === 'boolean') return at(0) ? 'true' : 'false';
       const raw = String(at(0) ?? '');
-      if (raw === 'transparent') return 'transparent';
-      if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+      // A text block stays a text block, even when its text looks like a number.
+      if (block.type === 'text') {
+        if (raw === 'transparent') return 'transparent';
+        if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+        return entropyString(raw);
+      }
+      // Color literals compile to text blocks, so a number block holding one needs the general form.
+      if (raw === 'transparent' || /^#[0-9a-fA-F]{6}$/.test(raw)) return rawExpression(block, ctx, read);
       return isExactNumber(raw) ? raw : entropyString(raw);
     }
     case 'angle': return entropyNumber(Number(at(0)) || 0);
@@ -305,7 +289,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
     case 'coordinate_object': {
       const target = at(1);
       const coordinate = lookup(REVERSE_PROPERTY_COORD, at(3)) ?? lookup(REVERSE_OBJECT_COORD, at(3));
-      if (!coordinate) return placeholder(ctx, block);
+      if (!coordinate) return raw();
       if (target === 'self' || target === null) return coordinate;
       return `${coordinate}(${entropyString(targetName(ctx, target))})`;
     }
@@ -327,17 +311,17 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       if (typeof option === 'number' || typeof option === 'boolean') {
         return `entry_value("options_for_list", ${entropyLiteral(option)})`;
       }
-      return placeholder(ctx, block);
+      return raw();
     }
 
     case 'coordinate_mouse': {
       const coordinate = lookup(REVERSE_OBJECT_COORD, at(1));
-      return coordinate ? `${coordinate}(${entropyString('mouse')})` : placeholder(ctx, block);
+      return coordinate ? `${coordinate}(${entropyString('mouse')})` : raw();
     }
 
     case 'calc_basic': {
       const op = lookup(REVERSE_ARITHMETIC, at(1));
-      if (!op) return placeholder(ctx, block);
+      if (!op) return raw();
       return `(${read(at(0))} ${op} ${read(at(2))})`;
     }
     case 'quotient_and_mod': {
@@ -356,12 +340,12 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       if (typeof op === 'string' || typeof op === 'number' || typeof op === 'boolean') {
         return `entry_value("calc_operation", ${read(at(1))}, ${entropyLiteral(op)})`;
       }
-      return placeholder(ctx, block);
+      return raw();
     }
 
     case 'boolean_basic_operator': {
       const op = lookup(REVERSE_COMPARE, at(1));
-      if (!op) return placeholder(ctx, block);
+      if (!op) return raw();
       if (isStoreFlagTest(block, ctx)) return 'can_save';
       return `(${read(at(0))} ${op} ${read(at(2))})`;
     }
@@ -423,7 +407,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       // Keep unnamed key codes as numbers.
       const code = String(at(0) ?? '').trim();
       const key = lookup(REVERSE_KEY_CODE, code) ?? (/^[0-9]{1,3}$/.test(code) ? code : null);
-      return key ? `key_down(${entropyString(key)})` : placeholder(ctx, block);
+      return key ? `key_down(${entropyString(key)})` : raw();
     }
     case 'reach_something': return `touching(${entropyString(targetName(ctx, at(1)))})`;
     case 'distance_something': return `distance(${entropyString(targetName(ctx, at(1)))})`;
@@ -467,7 +451,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
       if (typeof mode === 'string' || typeof mode === 'number' || typeof mode === 'boolean') {
         return `entry_value("change_string_case", ${read(at(1))}, ${entropyLiteral(mode)})`;
       }
-      return placeholder(ctx, block);
+      return raw();
     }
     case 'get_date': {
       const field = at(1);
@@ -576,7 +560,7 @@ function renderValue(block: any, ctx: DecompileContext, read: (block: any) => st
           return `${fn.name}(${args.join(', ')})`;
         }
       }
-      return placeholder(ctx, block);
+      return raw();
     }
   }
 }

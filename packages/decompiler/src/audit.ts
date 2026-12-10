@@ -28,7 +28,7 @@ const DEFAULT_BLOCK_FIELDS: Record<string, unknown> = {
   copyable: true, assemble: true,
 };
 
-const REFERENCE_SLOTS: Record<string, number[]> = {
+export const REFERENCE_SLOTS: Record<string, number[]> = {
   get_variable: [0], set_variable: [0], change_variable: [0], show_variable: [0], hide_variable: [0],
   get_func_variable: [0], set_func_variable: [0],
   show_list: [0], hide_list: [0], change_value_list_index: [0],
@@ -45,7 +45,7 @@ const REFERENCE_SLOTS: Record<string, number[]> = {
   open_table: [0], open_table_wait: [0], open_table_chart: [0],
 };
 
-function named(items: RawEntity[], name: (item: RawEntity) => string) {
+export function named(items: RawEntity[], name: (item: RawEntity) => string) {
   const seen = new Map<string, number>();
   return items.map(item => {
     const label = name(item);
@@ -55,12 +55,12 @@ function named(items: RawEntity[], name: (item: RawEntity) => string) {
   });
 }
 
-function functionBlocks(fn: RawEntity): RawBlock[][] {
+export function functionBlocks(fn: RawEntity): RawBlock[][] {
   try { return parseEntryBlockData<RawBlock>(fn.content ?? []); }
   catch { return []; }
 }
 
-function functionLabel(blocks: RawBlock[][], fallback: string): string {
+export function functionLabel(blocks: RawBlock[][], fallback: string): string {
   const create = blocks.find(thread => thread[0]?.type?.startsWith('function_create'))?.[0];
   const field = create?.params?.[0];
   return field?.type === 'function_field_label' ? String(field.params?.[0] ?? '') : fallback;

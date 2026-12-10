@@ -72,6 +72,8 @@ export interface FunctionInfo {
   displayLabel: string;
   order?: number;
   saveKind?: 'save' | 'async';
+  // The project's function entry, for fields the declaration cannot carry.
+  entity?: RawEntity;
 }
 
 export type FunctionField =
@@ -82,6 +84,7 @@ export interface OwnedFunction {
   id: string;
   entry: FunctionInfo;
   createBlock: RawBlock;
+  content: RawBlock[][];
 }
 
 export interface DecompileOptions {
@@ -94,12 +97,37 @@ export interface DecompileOptions {
   // Keep original URLs when no bundled-asset reader is available.
   builtinAssets?(fileurl: string): Uint8Array | null;
   strict?: boolean;
+  // Check the result by compiling it again and write blocks that would come back
+  // different in the general form. On by default; false skips the extra compile.
+  exact?: boolean;
+  // Internal: state shared by the passes of the exact check.
+  passState?: PassState;
   // Omit large row data from text and restore it with restoreTableRows.
   tableRows?: boolean;
 }
 
+export interface PassState {
+  reader: ProjectReader;
+  rawBlocks: Set<RawBlock>;
+  rawThreads: Set<RawBlock[]>;
+  threadPositions: Map<RawBlock[], { x: number; y: number }>;
+  // Variables and lists declared only to stand in for deleted ones, and those no longer needed.
+  synthetic: Map<string, string>;
+  dropSynthetic: Set<string>;
+  // Function entries whose own fields (type, local variables) must be written out.
+  rawEntities: Set<RawEntity>;
+}
+
 export interface DecompileContext {
   reader: ProjectReader;
+  // Blocks and threads written in the general form, found by checking the result.
+  rawBlocks: Set<RawBlock>;
+  rawThreads: Set<RawBlock[]>;
+  // Workspace positions to keep, by thread.
+  threadPositions: Map<RawBlock[], { x: number; y: number }>;
+  synthetic: Map<string, string>;
+  dropSynthetic: Set<string>;
+  rawEntities: Set<RawEntity>;
   diagnostics: DecompileDiagnostic[];
   currentBlock: RawBlock | null;
   warn(message: string, details?: Partial<DecompileDiagnostic>): void;

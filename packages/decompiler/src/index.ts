@@ -1,13 +1,16 @@
 import { ProjectReader } from './reader.ts';
+import { positionLine, threadLines } from './raw.ts';
+import { normalizeCreate } from './exact.ts';
+import { compileResult, describeRemaining, locateDifferences } from './check.ts';
 import { imageSize } from '../../compiler/src/assets.ts';
-import { append, safeIdentifier, entropyString, entropyNumber, entropyLiteral, entropyComment, displayNamePart, resourceInfo } from './ident.ts';
+import { append, safeIdentifier, entropyString, entropyNumber, entropyLiteral, displayNamePart, resourceInfo } from './ident.ts';
 import {
   autoParamName, KEY_CODES, STORE_PREFIX, STORE_SAVE_ASYNC_FUNCTION,
   STORE_SAVE_FUNCTION, tableRowCells, tableRows,
 } from '@entropy/core';
 import { blocksToLines, commentLines, indent, functionDeclarationLines, colorExpr } from './stmt.ts';
 import type {
-  DecompileContext, DecompileOptions, DecompileResult,
+  DecompileContext, DecompileOptions, DecompileResult, PassState,
   FunctionField, FunctionLocal, RawBlock, RawEntity,
   ResourceInfo, TableInfo, TarEntry, VarInfo,
 } from './types.ts';
@@ -123,13 +126,45 @@ function declaresLocal(ctx: DecompileContext, id: string): boolean {
   return false;
 }
 
+const EXACT_PASSES = 20;
+
+// Decompile, compile the result again, and write what would come back different in the
+// general form, until the rebuilt scripts and functions equal the original exactly.
+function decompileExact(project: RawEntity, entries: TarEntry[], options: DecompileOptions): DecompileResult {
+  const state: PassState = options.passState ?? {
+    reader: new ProjectReader(project), rawBlocks: new Set(), rawThreads: new Set(), threadPositions: new Map(),
+    synthetic: new Map(), dropSynthetic: new Set(), rawEntities: new Set(),
+  };
+  const run = () => decompileProjectUnchecked(project, entries, { ...options, passState: state });
+  let result = run();
+  if (options.exact === false) return result;
+  for (let pass = 0; pass < EXACT_PASSES; pass += 1) {
+    const rebuilt = compileResult(result);
+    if (!rebuilt) break;
+    let { changed, remaining } = locateDifferences(project, rebuilt, state);
+    // A stand-in declaration nothing refers to any more would add a variable the project never had.
+    const text = [result.source, ...result.files.map(file => new TextDecoder().decode(file.data))].join('\n');
+    for (const [id, identifier] of state.synthetic) {
+      if (state.dropSynthetic.has(id)) continue;
+      if (text.split(identifier).length <= 2) { state.dropSynthetic.add(id); changed = true; }
+    }
+    if (typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_EXACT) console.error(`pass ${pass}: remaining ${remaining}, raw ${state.rawBlocks.size}, threads ${state.rawThreads.size}`);
+    if (!changed) {
+      if (typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_EXACT) for (const line of describeRemaining(project, rebuilt, state).slice(0, 8)) console.error(`  left: ${line}`);
+      break;
+    }
+    result = run();
+  }
+  return result;
+}
+
 export function decompileProject(
   project: RawEntity,
   entries: TarEntry[],
   options: DecompileOptions = {},
 ): DecompileResult {
   try {
-    return decompileProjectUnchecked(project, entries, options);
+    return decompileExact(project, entries, options);
   } catch (error) {
     if (error instanceof RangeError && /call stack/i.test(error.message)) {
       throw new Error(
@@ -231,7 +266,7 @@ function decompileProjectUnchecked(
         });
         continue;
       }
-      append(functions, functionDeclarationLines(entry, createBlock, ctx));
+      append(functions, functionDeclarationLines(entry, createBlock, ctx, null, content));
       functions.push('');
     } catch (error) {
       ctx.warn(`함수 '${entry.name}' 을(를) 읽지 못했습니다: ${(error as Error).message}`);
@@ -300,11 +335,13 @@ function reviveDanglingVariables(project: RawEntity, ctx: DecompileContext, used
   for (const [ids, isList] of kinds) {
     for (const id of ids) {
       if (ctx.varsById.has(id) || declaresLocal(ctx, id)) continue;
+      if (ctx.dropSynthetic.has(id)) continue;
       const identifier = safeIdentifier(`_missing_${isList ? 'list' : 'var'}_${id}`, usedNames, 'missing');
       const source = isList ? { name: identifier, array: [] } : { name: identifier, value: 0 };
       const info = { identifier, isList, objectId: null, source };
       ctx.varsById.set(id, info);
       ctx.globalVars.push(info);
+      ctx.synthetic.set(id, identifier);
       ctx.warn(`변수/리스트 id '${id}' 가 작품에 없어 '${identifier}' 로 새로 선언했습니다.`);
     }
   }
@@ -332,8 +369,7 @@ function functionCreateBlock(content: unknown): RawBlock | null {
     if (!Array.isArray(thread)) continue;
     const block: RawBlock | null = thread[0] ?? null;
     if (block?.type !== 'function_create' && block?.type !== 'function_create_value') continue;
-    if (block.statements?.[0]?.length) return block;
-    return thread.length > 1 ? { ...block, statements: [thread.slice(1)] } : block;
+    return normalizeCreate(block, thread);
   }
   return null;
 }
@@ -371,7 +407,13 @@ function buildContext(
   const entriesByPath = new Map(entries.map((e) => [e.name, e.data]));
 
   const ctx: DecompileContext = {
-    reader: new ProjectReader(project),
+    reader: options.passState?.reader ?? new ProjectReader(project),
+    rawBlocks: options.passState?.rawBlocks ?? new Set(),
+    rawThreads: options.passState?.rawThreads ?? new Set(),
+    threadPositions: options.passState?.threadPositions ?? new Map(),
+    synthetic: options.passState?.synthetic ?? new Map(),
+    dropSynthetic: options.passState?.dropSynthetic ?? new Set(),
+    rawEntities: options.passState?.rawEntities ?? new Set(),
     diagnostics: [],
     currentBlock: null,
     warn(message, details = {}) { report('warning', message, details); },
@@ -414,6 +456,8 @@ function buildContext(
     varName(id: string) {
       const info = ctx.varsById.get(id);
       if (info) return info.identifier;
+      // A block or other non-string where an ID belongs cannot be named; the exact check sends that block to the general form.
+      if (typeof id !== 'string') return '_missing_var_unnamed';
       ctx.warn(`변수/리스트 id '${id}' 를 찾지 못했습니다.`);
       return `_missing_var_${id}`;
     },
@@ -560,7 +604,7 @@ function buildContext(
     }
   }
 
-  for (const fn of project.functions ?? []) {
+  for (const [position, fn] of (project.functions ?? []).entries()) {
     let fields: FunctionField[] = [];
     let content: unknown = [];
     try {
@@ -570,7 +614,8 @@ function buildContext(
 
     // Only the first label becomes the function name.
     const first = fields[0];
-    const label = first?.kind === 'label' ? first.text : fn.id;
+    // A header without a label gets a name from its place in the list; IDs change every build.
+    const label = first?.kind === 'label' ? first.text : `function_${position + 1}`;
     const identifier = safeIdentifier(label, usedNames, 'func');
 
     const params: string[] = [];
@@ -605,7 +650,7 @@ function buildContext(
       ? 'save'
       : emptySave && label === STORE_SAVE_ASYNC_FUNCTION ? 'async' : undefined;
     ctx.functionsById.set(fn.id, {
-      id: String(fn.id), name: identifier, params, locals, displayLabel: label, saveKind,
+      id: String(fn.id), name: identifier, params, locals, displayLabel: label, saveKind, entity: fn,
     });
   }
 
@@ -631,7 +676,7 @@ function buildContext(
     if (ownerId && entry && createBlock) {
       ctx.functionOwnerById.set(fn.id, ownerId);
       if (!ctx.functionsByOwner.has(ownerId)) ctx.functionsByOwner.set(ownerId, []);
-      ctx.functionsByOwner.get(ownerId)!.push({ id: fn.id, entry, createBlock });
+      ctx.functionsByOwner.get(ownerId)!.push({ id: fn.id, entry, createBlock, content });
       continue;
     }
     collectHardcodedIds(content, ctx);
@@ -948,7 +993,7 @@ function objectFragmentLines(object: RawEntity, ctx: DecompileContext, isText: b
   // Keep object-owned functions with their resources so force id is unnecessary.
   for (const owned of ctx.functionsByOwner.get(object.id) ?? []) {
     lines.push('');
-    append(lines, functionDeclarationLines(owned.entry, owned.createBlock, ctx, object.id));
+    append(lines, functionDeclarationLines(owned.entry, owned.createBlock, ctx, object.id, owned.content));
   }
   ctx.objectScale = null;
   ctx.objectId = previousObject;
@@ -1025,8 +1070,8 @@ function objectPropertyLines(object: RawEntity, isText: boolean, indentLevel: nu
     if (font.family && font.family !== 'Nanum Gothic') lines.push(`${pad}font = ${entropyString(font.family)}`);
     if (font.bold) lines.push(`${pad}text_bold = true`);
     if (font.italic) lines.push(`${pad}text_italic = true`);
-    if (entity.colour && entity.colour !== '#000000') lines.push(`${pad}font_color = ${colorExpr(entity.colour)}`);
-    if (entity.bgColor && entity.bgColor !== '#ffffff') lines.push(`${pad}bg_color = ${colorExpr(entity.bgColor)}`);
+    if (entity.colour && entity.colour !== '#000000') lines.push(`${pad}font_color = ${entityColor(entity.colour)}`);
+    if (entity.bgColor && entity.bgColor !== '#ffffff') lines.push(`${pad}bg_color = ${entityColor(entity.bgColor)}`);
     if (entity.underLine) lines.push(`${pad}text_underline = true`);
     if (entity.strike) lines.push(`${pad}text_strikethrough = true`);
     if (entity.lineBreak) lines.push(`${pad}line_break = true`);
@@ -1056,19 +1101,22 @@ function parseFont(font: unknown) {
   return { bold, italic, family: tokens.join(' '), size };
 }
 
-function keepOnly(set: Set<string>, before: Set<string>): void {
-  for (const item of [...set]) {
-    if (!before.has(item)) set.delete(item);
-  }
+// Color literals are written in lower case when compiled, so a color with capitals is quoted to keep its spelling.
+function entityColor(value: string): string {
+  return /[A-F]/.test(value) ? entropyString(value) : colorExpr(value);
 }
 
 function eventLines(thread: RawBlock[] | undefined, ctx: DecompileContext, indentLevel: number): string[] {
-  if (!thread?.length) return [];
-  const [hat, ...rest] = thread;
+  if (!thread) return [];
   const pad = '  '.repeat(indentLevel);
+  const at = positionLine(thread, ctx).map(line => `${pad}${line}`);
   // Indent event bodies one level below their header, including in fragments.
   const indentBody = (lines: string[]) => Array.from({ length: indentLevel + 1 })
     .reduce<string[]>((acc) => indent(acc), lines);
+  // A thread the event syntax cannot hold is written block by block.
+  const written = () => [...threadLines(thread, ctx).map(line => (line === '' ? line : `${pad}${line}`)), ''];
+  if (!thread.length || ctx.rawThreads.has(thread)) return written();
+  const [hat, ...rest] = thread;
 
   // Event notes belong to the hat block.
   const note = commentLines(hat).map((line) => `${pad}${line}`);
@@ -1076,43 +1124,15 @@ function eventLines(thread: RawBlock[] | undefined, ctx: DecompileContext, inden
   const keyUp = matchKeyUpPattern(hat, rest);
   if (keyUp) {
     const body = indentBody(blocksToLines(keyUp.body, ctx));
-    return [...note, `${pad}when key ${entropyString(keyUp.key)} up do`, ...body, `${pad}end`, ''];
+    return [...at, ...note, `${pad}when key ${entropyString(keyUp.key)} up do`, ...body, `${pad}end`, ''];
   }
 
   const header = eventHeader(hat, ctx);
   if (header) {
     const body = indentBody(blocksToLines(rest, ctx));
-    return [...note, `${pad}${header} do`, ...body, `${pad}end`, ''];
+    return [...at, ...note, `${pad}${header} do`, ...body, `${pad}end`, ''];
   }
-
-  // Detached workspace comments are separate threads; attached notes belong to their block.
-  if (hat?.type === 'comment') {
-    const text = String((hat as { value?: unknown }).value ?? '').trimEnd();
-    if (!text.trim()) return [];
-    return [...text.split(/\r?\n/).map((line) => `${pad}# ${line}`.trimEnd()), ''];
-  }
-
-  // Detached stacks remain readable, but their block structure cannot be restored.
-  const hadWarnings = new Set(ctx.warnings);
-  const hadNotices = new Set(ctx.notices);
-  const diagnosticCount = ctx.diagnostics.length;
-  const raw = blocksToLines(thread, ctx);
-  keepOnly(ctx.warnings, hadWarnings);
-  keepOnly(ctx.notices, hadNotices);
-  ctx.diagnostics.length = diagnosticCount;
-  const owner = (ctx.objectsById.get(ctx.objectId ?? '')?.displayName ?? ctx.objectId);
-  ctx.currentBlock = hat ?? null;
-  ctx.warn(`오브젝트 '${owner}' 의 '${hat?.type}' 스택을 주석으로 옮겼습니다.`, {
-    code: 'D1003',
-    help: '분리된 블록이나 지원하지 않는 이벤트의 원래 블록 구조는 재컴파일에서 복원되지 않습니다. 원본을 보관하고 이 스택을 확인하세요.',
-  });
-  ctx.currentBlock = null;
-  const commented = raw.map((line: string) => (line.trim() ? `${pad}${entropyComment(line)}` : ''));
-  return [
-    `${pad}# [decompile] Detached or unsupported stack; review before rebuilding.`,
-    ...commented,
-    '',
-  ];
+  return written();
 }
 
 function eventHeader(hat: RawBlock | undefined, ctx: DecompileContext): string | null {
