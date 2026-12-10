@@ -55,6 +55,9 @@ export class Context {
 
   newId: IdFactory;
 
+  // Blocks written in the general form keep Entry shapes the schema check would refuse.
+  rawBlockIds = new Set<string>();
+
   errors: CompileDiagnostic[];
 
   warnings: CompileDiagnostic[];

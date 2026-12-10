@@ -14,6 +14,8 @@ interface BlockOwner {
 export interface VerifyEntryProjectOptions {
   // Loose compilation may intentionally preserve dangling IDs from a decompiled project.
   references?: boolean;
+  // Blocks written in the general form are kept as written, so only their structure is checked.
+  rawBlockIds?: ReadonlySet<string>;
 }
 
 const BLOCK_FIELDS = ['id', 'type'];
@@ -62,6 +64,7 @@ export function verifyEntryProject(
   const problems: string[] = [];
   const add = (message: string) => problems.push(message);
   const checkReferences = options.references !== false;
+  const verbatim = options.rawBlockIds ?? new Set<string>();
 
   if (!project || typeof project !== 'object' || Array.isArray(project)) {
     return ['프로젝트가 객체가 아닙니다.'];
@@ -157,11 +160,12 @@ export function verifyEntryProject(
 
       const expansion = expansionBlock(block.type);
       const expected = BLOCK_PARAM_COUNTS[block.type] ?? expansion?.slots.length;
-      if (expected !== undefined && params.length !== expected) {
+      const kept = verbatim.has(block.id);
+      if (!kept && expected !== undefined && params.length !== expected) {
         add(`${path}: ${block.type} 의 params 가 ${params.length}개입니다. (엔트리는 ${expected}개)`);
       }
 
-      if (block.type.startsWith('func_')) {
+      if (!kept && block.type.startsWith('func_')) {
         const id = block.type.slice(5);
         if (checkReferences && !functionIds.has(id)) add(`${path}: 함수 '${id}' 가 functions 에 없습니다.`);
         const fields = functionParamCounts.get(id);
@@ -174,14 +178,14 @@ export function verifyEntryProject(
         }
       }
 
-      if (expansion) {
+      if (!kept && expansion) {
         const modules = expansion.ai ? project.aiUtilizeBlocks : project.expansionBlocks;
         if (!modules.includes(expansion.module)) {
           add(`${path}: ${block.type} 에 필요한 '${expansion.module}' 모듈이 프로젝트에 없습니다.`);
         }
       }
 
-      for (const [index, kind] of checkReferences ? (REFERENCES[block.type] ?? []) : []) {
+      for (const [index, kind] of checkReferences && !kept ? (REFERENCES[block.type] ?? []) : []) {
         const value = params[index];
         if (value === null || value === undefined) continue;
         if (typeof value !== 'string') continue;
@@ -203,11 +207,14 @@ export function verifyEntryProject(
       const children: Array<{ block: AnyBlock; path: string }> = [];
       params.forEach((param: unknown, index: number) => {
         if (param && typeof param === 'object') {
+          // JSON kept verbatim by the general form is data, not a block.
+          if (kept && (Array.isArray(param) || typeof (param as AnyBlock).type !== 'string')) return;
           children.push({ block: param as AnyBlock, path: nestedPath(path, `>params[${index}]`, depth) });
         }
       });
       statements.forEach((statement: unknown, index: number) => {
         if (!Array.isArray(statement)) {
+          if (kept && statement === null) return;
           add(`${path}: statements[${index}] 가 배열이 아닙니다.`);
           return;
         }
@@ -313,7 +320,7 @@ export function verifyEntryProject(
       }
       field = field.params?.[1];
     }
-    for (const used of collectParamTypes(create.statements)) {
+    for (const used of collectParamTypes(create.statements, verbatim)) {
       if (!declared.has(used)) add(`함수 '${fn.id}': 선언되지 않은 매개변수 블록 '${used}' 를 씁니다.`);
     }
   }
@@ -321,7 +328,7 @@ export function verifyEntryProject(
   return problems;
 }
 
-function collectParamTypes(node: unknown): Set<string> {
+function collectParamTypes(node: unknown, verbatim: ReadonlySet<string>): Set<string> {
   const found = new Set<string>();
   const pending = [node];
   const seen = new WeakSet<object>();
@@ -335,7 +342,8 @@ function collectParamTypes(node: unknown): Set<string> {
       continue;
     }
     const block = value as AnyBlock;
-    if (typeof block.type === 'string' && /^(string|boolean)Param_/.test(block.type)) found.add(block.type);
+    // A block in the general form may name any parameter, as the original did.
+    if (typeof block.type === 'string' && /^(string|boolean)Param_/.test(block.type) && !verbatim.has(block.id as string)) found.add(block.type);
     pending.push(block.statements, block.params);
   }
   return found;

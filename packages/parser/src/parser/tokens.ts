@@ -101,6 +101,46 @@ export const StringLiteral = createToken({
   label: '\ubb38\uc790\uc5f4',
 });
 
+// General block form: `@entry.type(args) {statements}`; see the tutorial's raw-block section.
+const word = (name: string, literal: string) => createToken({
+  name,
+  pattern: unicodePattern(`@${literal}(?![\\p{L}0-9_])`),
+  line_breaks: false,
+  label: `'@${literal}'`,
+  start_chars_hint: ['@'],
+});
+
+export const RawBlockHead = createToken({
+  name: 'RawBlockHead',
+  pattern: unicodePattern(`@entry\\.${IDENT_START}${IDENT_PART}*`),
+  line_breaks: false,
+  label: "'@entry.블록이름'",
+  start_chars_hint: ['@'],
+});
+export const RawBlockQuoted = createToken({
+  name: 'RawBlockQuoted',
+  pattern: unicodePattern('@entry\\.(?=")'),
+  line_breaks: false,
+  label: "'@entry.\"블록이름\"'",
+  start_chars_hint: ['@'],
+});
+export const AtNull = word('AtNull', 'null');
+export const AtField = word('AtField', 'field');
+export const AtJson = word('AtJson', 'json');
+export const AtThread = word('AtThread', 'thread');
+export const AtPos = word('AtPos', 'at');
+export const AtMeta = word('AtMeta', 'meta');
+export const AtHeader = word('AtHeader', 'header');
+export const AtCreate = word('AtCreate', 'create');
+export const AtEntity = word('AtEntity', 'entity');
+
+export const RawString = createToken({
+  name: 'RawString',
+  pattern: /'(?:\\[\s\S]|[^'\\\n\r\u2028\u2029])*'/,
+  label: '원시 문자열',
+  start_chars_hint: ["'"],
+});
+
 export const WhiteSpace = createToken({
   name: 'WhiteSpace',
   pattern: /\s+/,
@@ -145,6 +185,8 @@ export const RSquare = operator('RSquare', ']');
 export const Comma = operator('Comma', ',');
 export const Colon = operator('Colon', ':');
 export const Question = operator('Question', '?');
+export const LBrace = operator('LBrace', '{');
+export const RBrace = operator('RBrace', '}');
 
 export const ASSIGN_OPERATORS = [
   PlusAssign, MinusAssign, PowAssign, StarAssign, SlashAssign, PercentAssign, Assign,
@@ -155,12 +197,14 @@ export const ALL_TOKENS = [
   WhiteSpace,
   ColorLiteral,
   Comment,
+  RawBlockHead, RawBlockQuoted, AtNull, AtField, AtJson, AtThread, AtPos, AtMeta, AtHeader, AtCreate, AtEntity,
   StringLiteral,
+  RawString,
   NumberLiteral,
   PowAssign, Pow, PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign,
   Eq, Ne, Le, Ge, IntDiv,
   Plus, Minus, Star, Slash, Percent, Lt, Gt, Assign,
-  LParen, RParen, LSquare, RSquare, Comma, Colon, Question,
+  LParen, RParen, LSquare, RSquare, LBrace, RBrace, Comma, Colon, Question,
   Identifier,
   IdentLike,
   ...KEYWORDS.map((word) => kw[word]!),

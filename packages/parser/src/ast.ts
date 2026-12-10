@@ -77,7 +77,40 @@ export interface ListLiteralNode extends Base {
   elements: Expr[];
 }
 
+// General block form: any Entry block in any slot, kept verbatim.
+export interface RawBlockNode extends Base {
+  type: 'RawBlock';
+  blockType: string;
+  args: Expr[];
+  // JSON text of the extra block fields (flags and unknown keys), or null.
+  meta: string | null;
+  // One entry per statement list; null is an Entry null list.
+  lists: Array<Stmt[] | null>;
+}
+
+// A raw parameter that is not a block: a string, null, a number, a boolean or any JSON.
+export type RawFieldNode = Base & (
+  | { type: 'RawField'; kind: 'string'; value: string }
+  | { type: 'RawField'; kind: 'null' }
+  | { type: 'RawField'; kind: 'number' | 'boolean'; value: number | boolean }
+  | { type: 'RawField'; kind: 'json'; value: string }
+);
+
+export interface RawThreadNode extends Base {
+  type: 'RawThread';
+  pos?: { x: number; y: number };
+  body: Stmt[];
+}
+
+export interface ScriptPosNode extends Base {
+  type: 'ScriptPos';
+  x: number;
+  y: number;
+}
+
 export type Expr =
+  | RawBlockNode
+  | RawFieldNode
   | StringNode
   | NumberNode
   | BooleanNode
@@ -168,9 +201,16 @@ export interface SoundNode extends Base {
 
 export interface FunctionDeclNode extends Base {
   type: 'FunctionDecl';
+  // Workspace position set by a preceding @at, and extra @thread stacks of the definition.
+  pos?: { x: number; y: number };
+  rawThreads?: RawThreadNode[];
   name: string;
   displayName?: string;
   order?: number;
+  // Verbatim label/parameter fields and extra fields of the definition block.
+  header?: RawBlockNode;
+  create?: string;
+  entity?: string;
   params: string[];
   booleanParams: string[];
   body: Stmt[];
@@ -244,6 +284,7 @@ export type EventName =
 
 export interface EventNode extends Base {
   type: 'Event';
+  pos?: { x: number; y: number };
   event: EventName;
   key?: string;
   signal?: string;
@@ -526,6 +567,9 @@ export interface AssignNode extends Base {
 }
 
 export type Stmt =
+  | RawBlockNode
+  | RawThreadNode
+  | ScriptPosNode
   | SwitchNode
   | ForNode
   | IfNode
@@ -572,6 +616,8 @@ export type Stmt =
   | FunctionDeclNode;
 
 export type ObjectMember =
+  | RawThreadNode
+  | ScriptPosNode
   | VarDeclNode
   | ListDeclNode
   | FunctionDeclNode
@@ -586,6 +632,7 @@ export type ObjectMember =
 export type SceneMember = ObjectNode | UseObjectNode | UseNode | PropertyNode;
 
 export type TopLevelItem =
+  | ScriptPosNode
   | ProjectNode
   | SignalDeclNode
   | SceneNode

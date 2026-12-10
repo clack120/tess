@@ -162,6 +162,16 @@ export function validate(
         case 'VarDecl': case 'ListDecl':
           checkSavedObjectScope(member);
           break;
+        case 'RawThread':
+          walkStatements(member.body, {
+            isText,
+            inFunction: false,
+            loopDepth: 1,
+            scope: new Set([...globals, ...locals]),
+            objectLocals: locals,
+            functions: new Set([...knownFunctions, ...objectFunctions]),
+          });
+          break;
         case 'Event':
           walkStatements(member.body, {
             isText,
@@ -207,6 +217,19 @@ export function validate(
   }
 
   function walkStatement(statement: Stmt, ctx: WalkContext) {
+    if (statement.type === 'ScriptPos') return;
+    // The general form keeps any block anywhere, so loop control inside it is allowed.
+    if (statement.type === 'RawThread') {
+      walkStatements(statement.body, { ...ctx, loopDepth: Math.max(ctx.loopDepth, 1), scope: new Set(ctx.scope) });
+      return;
+    }
+    if (statement.type === 'RawBlock') {
+      walkExpressions(statement.args, ctx);
+      for (const list of statement.lists) {
+        if (list) walkStatements(list, { ...ctx, loopDepth: Math.max(ctx.loopDepth, 1), scope: new Set(ctx.scope) });
+      }
+      return;
+    }
     if (statement.type === 'Switch') {
       walkExpressions(statement.value, ctx);
       const seen = new Map<string, Expr>();
@@ -325,6 +348,13 @@ export function validate(
     }
 
     const node = value as AnyNode;
+    if (node.type === 'RawBlock') {
+      walkExpressions(node.args, ctx);
+      for (const list of node.lists as Array<Stmt[] | null>) {
+        if (list) walkStatements(list, { ...ctx, loopDepth: Math.max(ctx.loopDepth, 1), scope: new Set(ctx.scope) });
+      }
+      return;
+    }
     if (node.type === 'Binary' && (node.operator === 'and' || node.operator === 'or')) {
       for (const side of [node.left, node.right] as Expr[]) {
         const raw = side.type === 'Number' ? String(side.value) : side.type === 'String' ? side.value : null;

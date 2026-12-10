@@ -73,7 +73,7 @@ export interface EntryTable {
   name: string;
   object: string | null;
   fields: string[];
-  data: string[][];
+  data: Array<Array<string | number>>;
   chart: unknown[];
 }
 
@@ -224,6 +224,7 @@ export interface CompiledFunction {
   localVariables: FuncLocalVariable[];
   generated?: boolean;
   type?: string;
+  extra?: Record<string, unknown>;
   content?: EntryBlock[][];
 }
 
@@ -278,6 +279,8 @@ export interface CompileResult {
   // Runtime-resolved names become warnings in strict mode.
   notices: CompileDiagnostic[];
   assets: AssetFile[];
+  // IDs of blocks written in the general form; they may keep shapes Entry's schema check refuses.
+  rawBlockIds?: Set<string>;
   sourceMap?: SourceMap;
   timings: PhaseTiming[];
 }

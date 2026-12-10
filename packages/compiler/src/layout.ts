@@ -22,7 +22,7 @@ function statementAdvance(block: EntryBlock): number {
   let inner = 0;
   for (const branch of branches) {
     let height = 0;
-    for (const child of branch) height += statementAdvance(child);
+    for (const child of branch ?? []) height += statementAdvance(child);
     inner += Math.max(EMPTY_STATEMENT_HEIGHT, height);
   }
   // Single and double C-shaped skeletons have different connector geometry.

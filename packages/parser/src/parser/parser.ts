@@ -3,9 +3,11 @@ import type {
   CstNode, IParserErrorMessageProvider, IToken, ParserMethod, TokenType,
 } from 'chevrotain';
 import {
-  ALL_TOKENS, ASSIGN_OPERATORS, Assign, ColorLiteral, Colon, Comma, Eq, Ge, Gt,
-  IdentLike, Identifier, IntDiv, LParen, LSquare, Le, Lt, Minus, Ne,
-  NumberLiteral, Percent, Plus, Pow, Question, RParen, RSquare, Slash, Star,
+  ALL_TOKENS, ASSIGN_OPERATORS, Assign, AtCreate, AtEntity, AtField, AtHeader, AtJson, AtMeta, AtNull, AtPos, AtThread,
+  ColorLiteral, Colon, Comma, Eq, Ge, Gt,
+  IdentLike, Identifier, IntDiv, LBrace, LParen, LSquare, Le, Lt, Minus, Ne,
+  NumberLiteral, Percent, Plus, Pow, Question, RBrace, RParen, RSquare, RawBlockHead,
+  RawBlockQuoted, RawString, Slash, Star,
   STANDALONE_STATEMENTS, STATEMENT_KEYWORDS, StringLiteral, kw,
 } from './tokens.ts';
 
@@ -30,8 +32,11 @@ const STANDALONE_LEADERS = idxSet(...[...STANDALONE_STATEMENTS].map((word) => kw
 
 const EXPR_STARTERS = idxSet(
   LParen, Minus, kw.not, NumberLiteral, StringLiteral, kw.true, kw.false,
-  ColorLiteral,
+  ColorLiteral, RawBlockHead, RawBlockQuoted, RawString, AtNull, AtField, AtJson,
 );
+
+// General-form statements start with these tokens.
+const RAW_LEADERS = idxSet(RawBlockHead, RawBlockQuoted, AtThread, AtPos);
 
 const found = (token: IToken | undefined) => (!token || token.tokenTypeIdx === idx(EOF)
   ? '입력이 끝났습니다'
@@ -101,6 +106,11 @@ export class EntropyParser extends CstParser {
   declare readonly powExpr: Rule;
   declare readonly primaryExpr: Rule;
   declare readonly primaryAtom: Rule;
+  declare readonly rawBlock: Rule;
+  declare readonly rawList: Rule;
+  declare readonly rawThread: Rule;
+  declare readonly scriptPos: Rule;
+  declare readonly rawField: Rule;
   declare readonly program: Rule;
   declare readonly projectDecl: Rule;
   declare readonly projectField: Rule;
@@ -179,6 +189,7 @@ export class EntropyParser extends CstParser {
         { ALT: () => $.SUBRULE($.listDecl) },
         { ALT: () => $.SUBRULE($.tableDecl) },
         { ALT: () => $.SUBRULE($.signalDecl) },
+        { ALT: () => $.SUBRULE($.scriptPos) },
       ]);
     });
 
@@ -327,6 +338,8 @@ export class EntropyParser extends CstParser {
         { ALT: () => $.SUBRULE($.listDecl) },
         { ALT: () => $.SUBRULE($.functionDecl) },
         { ALT: () => $.SUBRULE($.eventHandler) },
+        { ALT: () => $.SUBRULE($.scriptPos) },
+        { ALT: () => $.SUBRULE($.rawThread) },
         { ALT: () => $.SUBRULE($.useDecl) },
         { ALT: () => $.SUBRULE($.propertyDecl) },
       ]);
@@ -466,6 +479,21 @@ export class EntropyParser extends CstParser {
       $.OPTION2(() => {
         $.CONSUME(kw.order);
         $.CONSUME(NumberLiteral, { LABEL: 'order' });
+      });
+      // `@header <block>` writes the definition's label and parameter fields verbatim;
+      // `@create '{json}'` adds fields to the definition block.
+      $.OPTION3(() => {
+        $.CONSUME(AtHeader);
+        $.SUBRULE($.rawBlock, { LABEL: 'header' });
+      });
+      $.OPTION4(() => {
+        $.CONSUME(AtCreate);
+        $.CONSUME(RawString, { LABEL: 'create' });
+      });
+      // `@entity '{json}'` sets fields of the function itself (type, local variable names).
+      $.OPTION5(() => {
+        $.CONSUME(AtEntity);
+        $.CONSUME2(RawString, { LABEL: 'entity' });
       });
       $.SUBRULE($.blockOpen);
       $.SUBRULE($.block, { LABEL: 'body' });
@@ -647,6 +675,9 @@ export class EntropyParser extends CstParser {
           { GATE: () => $.leads(kw.save), ALT: () => $.SUBRULE($.saveStatement) },
           { GATE: () => $.leadsDecl(kw.var), ALT: () => $.SUBRULE($.varDecl) },
           { GATE: () => $.leadsDecl(kw.list), ALT: () => $.SUBRULE($.listDecl) },
+          { GATE: () => $.LA(1).tokenTypeIdx === idx(AtPos), ALT: () => $.SUBRULE($.scriptPos) },
+          { GATE: () => $.LA(1).tokenTypeIdx === idx(AtThread), ALT: () => $.SUBRULE($.rawThread) },
+          { GATE: () => $.leadsRawBlock(), ALT: () => $.SUBRULE($.rawBlock) },
           { ALT: () => $.SUBRULE($.assignOrCall) },
         ],
       });
@@ -1281,6 +1312,8 @@ export class EntropyParser extends CstParser {
             GATE: () => $.LA(2).tokenTypeIdx === idx(LParen),
             ALT: () => $.SUBRULE($.callExpr, { LABEL: 'call' }),
           },
+          { GATE: () => $.leadsRawBlock(), ALT: () => $.SUBRULE($.rawBlock, { LABEL: 'raw' }) },
+          { ALT: () => $.SUBRULE($.rawField, { LABEL: 'rawField' }) },
           { ALT: () => $.CONSUME(NumberLiteral, { LABEL: 'number' }) },
           { ALT: () => $.CONSUME(StringLiteral, { LABEL: 'string' }) },
           { ALT: () => $.SUBRULE($.booleanLiteral, { LABEL: 'boolean' }) },
@@ -1313,6 +1346,80 @@ export class EntropyParser extends CstParser {
       $.CONSUME(LSquare);
       $.MANY_SEP({ SEP: Comma, DEF: () => $.SUBRULE($.expr, { LABEL: 'elements' }) });
       $.CONSUME(RSquare);
+    });
+
+    // `@entry.type(args) @meta '{...}' {first list} {second list}`: any block in any slot.
+    $.RULE('rawBlock', () => {
+      $.OR([
+        { ALT: () => $.CONSUME(RawBlockHead, { LABEL: 'head' }) },
+        {
+          ALT: () => {
+            $.CONSUME(RawBlockQuoted, { LABEL: 'quotedHead' });
+            $.CONSUME(StringLiteral, { LABEL: 'quotedType' });
+          },
+        },
+      ]);
+      $.CONSUME(LParen);
+      $.MANY_SEP({ SEP: Comma, DEF: () => $.SUBRULE($.expr, { LABEL: 'args' }) });
+      $.CONSUME(RParen);
+      $.OPTION(() => {
+        $.CONSUME(AtMeta);
+        $.CONSUME(RawString, { LABEL: 'meta' });
+      });
+      $.MANY(() => {
+        $.CONSUME(LBrace);
+        $.SUBRULE($.rawList, { LABEL: 'lists' });
+        $.CONSUME(RBrace);
+      });
+    });
+
+    $.RULE('rawList', () => {
+      $.OR([
+        { GATE: () => $.LA(1).tokenTypeIdx === idx(AtNull), ALT: () => $.CONSUME(AtNull, { LABEL: 'nullList' }) },
+        { ALT: () => $.SUBRULE($.block, { LABEL: 'body' }) },
+      ]);
+    });
+
+    // A whole thread, headed by any block: `@thread {first second ...}`.
+    $.RULE('rawThread', () => {
+      $.CONSUME(AtThread);
+      $.CONSUME(LBrace);
+      $.SUBRULE($.block, { LABEL: 'body' });
+      $.CONSUME(RBrace);
+    });
+
+    // `@at x y` places the next script at that workspace position.
+    $.RULE('scriptPos', () => {
+      $.CONSUME(AtPos);
+      $.SUBRULE($.signedNumber, { LABEL: 'x' });
+      $.SUBRULE2($.signedNumber, { LABEL: 'y' });
+    });
+
+    // Raw parameter values that are not blocks.
+    $.RULE('rawField', () => {
+      $.OR([
+        { ALT: () => $.CONSUME(RawString, { LABEL: 'text' }) },
+        { ALT: () => $.CONSUME(AtNull, { LABEL: 'null' }) },
+        {
+          ALT: () => {
+            $.CONSUME(AtField);
+            $.CONSUME(LParen);
+            $.OR2([
+              { ALT: () => $.SUBRULE($.signedNumber, { LABEL: 'number' }) },
+              { ALT: () => $.SUBRULE($.booleanLiteral, { LABEL: 'boolean' }) },
+            ]);
+            $.CONSUME(RParen);
+          },
+        },
+        {
+          ALT: () => {
+            $.CONSUME(AtJson);
+            $.CONSUME2(LParen);
+            $.CONSUME2(RawString, { LABEL: 'json' });
+            $.CONSUME2(RParen);
+          },
+        },
+      ]);
     });
 
     $.RULE('identifier', () => $.CONSUME(IdentLike, { LABEL: 'name' }));
@@ -1388,9 +1495,15 @@ export class EntropyParser extends CstParser {
     return token.tokenTypeIdx === idx(kw.end) || token.tokenTypeIdx === idx(EOF);
   }
 
+  leadsRawBlock() {
+    const type = this.LA(1).tokenTypeIdx;
+    return type === idx(RawBlockHead) || type === idx(RawBlockQuoted);
+  }
+
   startsTopLevelItem() {
     const token = this.LA(1);
     if (token.tokenTypeIdx === idx(EOF)) return false;
+    if (token.tokenTypeIdx === idx(AtPos)) return true;
     return [kw.project, kw.scene, kw.object, kw.text, kw.function, kw.useobject,
       kw.usetext, kw.use, kw.var, kw.list, kw.shared, kw.realtime, kw.store, kw.table, kw.signal]
       .some((type) => token.tokenTypeIdx === idx(type));
@@ -1400,7 +1513,7 @@ export class EntropyParser extends CstParser {
   startsStatement() {
     const token = this.LA(1);
     if (token.tokenTypeIdx === idx(EOF)) return false;
-    if (STATEMENT_LEADERS.has(token.tokenTypeIdx)) return true;
+    if (STATEMENT_LEADERS.has(token.tokenTypeIdx) || RAW_LEADERS.has(token.tokenTypeIdx)) return true;
     if (!this.isIdentLike(token)) return false;
     const next = this.LA(2);
     return ASSIGN_OPERATOR_IDS.has(next.tokenTypeIdx)

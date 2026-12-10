@@ -11,6 +11,7 @@ import {
   unknownFunctionError,
 } from "./expression.ts";
 import { requireSaveFunction, requireScaleSetter } from "./runtime.ts";
+import { compileRawBlock } from "./raw.ts";
 import { BUILTIN_FUNCTIONS, didYouMean, orHint } from '@entropy/core';
 import { caseValue } from '@entropy/parser';
 import type {
@@ -136,6 +137,11 @@ function compile(node: Stmt, ctx: Context): EntryBlock[] | null {
   const one = (block: EntryBlock | null) => (block ? [block] : []);
 
   switch (node.type) {
+    case 'RawBlock': return one(compileRawBlock(node, ctx));
+    case 'RawThread':
+      return ctx.error(node, '@thread 는 오브젝트나 함수 본문의 맨 바깥에서만 쓸 수 있습니다.') && [];
+    case 'ScriptPos':
+      return ctx.error(node, '@at 은 이벤트, 함수, @thread 바로 앞에서만 쓸 수 있습니다.') && [];
     case 'Switch':
       return compileSwitch(node, ctx);
     case "If": {

@@ -17,7 +17,7 @@ import type {
   StopSoundNode, StorageScope, StringNode, Stmt, SwitchCase, SwitchNode, TableAddLineNode, TableDeclNode,
   StoreSaveNode, TableLine, TableRemoveLineNode, TableSaveNode, TextWriteNode, TopLevelItem,
   TtsSettingNode, TurnNode, UntilNode, UseNode, UseObjectNode, VarDeclNode,
-  WaitNode, WhileNode,
+  WaitNode, WhileNode, RawBlockNode, RawFieldNode, RawThreadNode, ScriptPosNode,
 } from '../ast.ts';
 
 type Ctx = Record<string, any>;
@@ -302,6 +302,9 @@ export class EntropyAstVisitor extends BaseVisitor {
       name: this.visit(ctx.name).name,
       ...(ctx.displayName ? { displayName: this.visit(ctx.displayName) } : {}),
       ...(ctx.order ? { order: Number(ctx.order[0].image) } : {}),
+      ...(ctx.header ? { header: this.visit(ctx.header) } : {}),
+      ...(ctx.create ? { create: decodeString(ctx.create[0].image) } : {}),
+      ...(ctx.entity ? { entity: decodeString(ctx.entity[0].image) } : {}),
       params: declared.map((param: CstNode) => param.name),
       booleanParams: declared.filter((param: { name: string; boolean: boolean }) => param.boolean).map((param: CstNode) => param.name),
       body: this.visit(ctx.body),
@@ -843,6 +846,8 @@ export class EntropyAstVisitor extends BaseVisitor {
 
   primaryAtom(ctx: Ctx, node: CstNode): Expr {
     if (ctx.inner) return this.visit(ctx.inner);
+    if (ctx.raw) return this.visit(ctx.raw);
+    if (ctx.rawField) return this.visit(ctx.rawField);
     if (ctx.call) return this.visit(ctx.call);
     if (ctx.number) return numberNode(ctx.number[0]);
     if (ctx.string) return stringNode(ctx.string[0]);
@@ -882,6 +887,38 @@ export class EntropyAstVisitor extends BaseVisitor {
       elements: (ctx.elements ?? []).map((element: CstNode) => this.visit(element)),
       loc: nodeLoc(node),
     };
+  }
+
+  rawBlock(ctx: Ctx, node: CstNode): RawBlockNode {
+    return {
+      type: 'RawBlock',
+      blockType: ctx.head ? ctx.head[0].image.slice('@entry.'.length) : decodeString(ctx.quotedType[0].image),
+      args: (ctx.args ?? []).map((arg: CstNode) => this.visit(arg)),
+      meta: ctx.meta ? decodeString(ctx.meta[0].image) : null,
+      lists: (ctx.lists ?? []).map((list: CstNode) => this.visit(list)),
+      loc: nodeLoc(node),
+    };
+  }
+
+  rawList(ctx: Ctx): Stmt[] | null {
+    return ctx.nullList ? null : this.visit(ctx.body);
+  }
+
+  rawThread(ctx: Ctx, node: CstNode): RawThreadNode {
+    return { type: 'RawThread', body: this.visit(ctx.body), loc: nodeLoc(node) };
+  }
+
+  scriptPos(ctx: Ctx, node: CstNode): ScriptPosNode {
+    return { type: 'ScriptPos', x: this.visit(ctx.x).value, y: this.visit(ctx.y).value, loc: nodeLoc(node) };
+  }
+
+  rawField(ctx: Ctx, node: CstNode): RawFieldNode {
+    const loc = nodeLoc(node);
+    if (ctx.text) return { type: 'RawField', kind: 'string', value: decodeString(ctx.text[0].image), loc };
+    if (ctx.null) return { type: 'RawField', kind: 'null', loc };
+    if (ctx.json) return { type: 'RawField', kind: 'json', value: decodeString(ctx.json[0].image), loc };
+    if (ctx.number) return { type: 'RawField', kind: 'number', value: this.visit(ctx.number).value, loc };
+    return { type: 'RawField', kind: 'boolean', value: this.visit(ctx.boolean).value, loc };
   }
 
   identifier(ctx: Ctx): Identifier {

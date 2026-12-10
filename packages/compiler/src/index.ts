@@ -8,6 +8,7 @@ import { diagnoseEntryRisks } from './entry-risks.ts';
 import { verifyEntryProject } from './verify.ts';
 import { compileStatements, compileStatement } from './statement.ts';
 import { compileValue } from './expression.ts';
+import { applyCreateMeta, applyEntityMeta, compileRawBlock, compileRawThread } from './raw.ts';
 import { KEY_CODES, STORE_PREFIX, keyCodeOf, compactLargeProject, PROJECT_JSON_LIMIT } from '@entropy/core';
 import { didYouMean } from '@entropy/core';
 import { createCodeFrame, validate } from '@entropy/parser';
@@ -87,6 +88,7 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
   for (const list of [loaded.warnings, semantic.warnings]) for (const item of list) ctx.warnings.push(item);
 
   const program = loaded.ast;
+  attachPositions(program.body);
   reserveSavedIds(program, ctx);
   collectScenes(program, ctx);
   collectGlobals(program, ctx);
@@ -116,7 +118,7 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
       help: '큰 정적 리스트와 반복 생성된 블록부터 줄이세요. 저장 문서의 다른 필드와 저장 형식이 차지하는 용량은 작품과 계정마다 다르므로 이 기준 이하에서도 저장에 실패할 수 있습니다. .ent 압축 크기와 자산 크기는 별개입니다.',
     });
   }
-  const verificationProblems = verifyEntryProject(project, { references: false });
+  const verificationProblems = verifyEntryProject(project, { references: false, rawBlockIds: ctx.rawBlockIds });
   for (const problem of verificationProblems) {
     ctx.error(program, `엔트리에서 안전하게 열 수 없는 작품이 만들어졌습니다: ${problem}`, {
       code: 'E9001',
@@ -135,6 +137,7 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
     warnings: withFrames(withoutDuplicates(warnings, ctx.errors)),
     notices: strict ? [] : withFrames(withoutDuplicates(ctx.notices, ctx.errors)),
     assets: ctx.assetFiles,
+    rawBlockIds: ctx.rawBlockIds,
     sourceMap: ctx.sourceMap,
     timings: timer.timings,
   };
@@ -250,16 +253,18 @@ function collectTable(node: TableDeclNode, ctx: Context): EntryTable | null {
   if (ctx.tableByName.has(node.name)) {
     return ctx.error(node, `'${node.name}' 테이블이 이미 있습니다.`);
   }
-  const cells = (row: Expr[]) => {
+  const cells = (row: Expr[], keepNumbers: boolean) => {
     const values = row.map((cell) => constantOf(cell, ctx));
-    return values.some((value) => value === null) ? null : values.map((value) => String(value));
+    // A number written without quotes stays a number, as an imported sheet stores it.
+    return values.some((value) => value === null) ? null
+      : values.map((value) => (keepNumbers && typeof value === 'number' ? value : String(value)));
   };
 
-  const fields = cells(node.columns);
+  const fields = cells(node.columns, false) as string[] | null;
   if (!fields) return null;
-  const data = [];
+  const data: Array<Array<string | number>> = [];
   for (const row of node.rows) {
-    const values = cells(row);
+    const values = cells(row, true);
     if (!values) return null;
     if (values.length !== fields.length) {
       return ctx.error(node, `테이블 '${node.name}' 의 줄은 열 개수(${fields.length})와 같아야 합니다. 이 줄은 ${values.length}개입니다.`);
@@ -418,6 +423,35 @@ function collectObjects(program: ProgramNode, ctx: Context) {
   }
 
   for (const object of ctx.objects) collectObjectMembers(object, ctx);
+}
+
+// `@at x y` places the next script; extra `@thread` stacks of a function move into rawThreads.
+function attachPositions(items: Array<{ type: string }>) {
+  let pending: { x: number; y: number } | null = null;
+  for (const item of items as Array<AnyNode & { type: string }>) {
+    if (item.type === 'ScriptPos') {
+      pending = { x: item.x as number, y: item.y as number };
+      continue;
+    }
+    if (pending && (item.type === 'Event' || item.type === 'RawThread' || item.type === 'FunctionDecl')) item.pos = pending;
+    pending = null;
+    if (item.type === 'Scene' || item.type === 'Object') attachPositions(item.body as Array<{ type: string }>);
+    if (item.type === 'FunctionDecl' && (item.body as Stmt[]).some(statement => statement.type === 'RawThread' || statement.type === 'ScriptPos')) {
+      const body = item.body as Stmt[];
+      const threads: Array<AnyNode & { type: string }> = [];
+      let at: { x: number; y: number } | null = null;
+      for (const statement of body as unknown as Array<AnyNode & { type: string }>) {
+        if (statement.type === 'ScriptPos') at = { x: statement.x as number, y: statement.y as number };
+        else if (statement.type === 'RawThread') {
+          if (at) statement.pos = at;
+          at = null;
+          threads.push(statement);
+        } else at = null;
+      }
+      item.rawThreads = threads;
+      item.body = body.filter(statement => statement.type !== 'RawThread' && statement.type !== 'ScriptPos');
+    }
+  }
 }
 
 function reserveSavedIds(program: ProgramNode, ctx: Context) {
@@ -677,18 +711,25 @@ function compileFunctions(ctx: Context) {
       });
     }
 
-    const field = buildFunctionFields(fn, ctx);
+    const field = (declared.header ? compileRawBlock(declared.header, ctx) : null) ?? buildFunctionFields(fn, ctx);
     const params = fn.isValue ? [field, null, null, returnValue] : [field, null];
     const create = ctx.block(fn.isValue ? 'function_create_value' : 'function_create', params, [statements]);
     ctx.applyComment(declared, create);
-    create.x = 50;
-    create.y = 30;
+    if (declared.create !== undefined) applyCreateMeta(create, declared.create, declared, ctx);
+    create.x = declared.pos?.x ?? 50;
+    create.y = declared.pos?.y ?? 30;
+    const detached = (declared.rawThreads ?? []).map(thread => {
+      const blocks = compileRawThread(thread, ctx);
+      if (blocks[0] && thread.pos) { blocks[0].x = thread.pos.x; blocks[0].y = thread.pos.y; }
+      return blocks;
+    });
 
     fn.localVariables = [...ctx.funcScope.localVars].map(
       ([, local]) => ({ id: local.id, name: local.displayName, value: local.value ?? 0 }),
     );
-    fn.content = [[create]];
+    fn.content = [[create], ...detached];
     fn.type = fn.isValue ? 'value' : 'normal';
+    if (declared.entity !== undefined) applyEntityMeta(fn, declared.entity, declared, ctx);
 
     ctx.funcScope = null;
     ctx.locals = new Map();
@@ -730,14 +771,17 @@ function compileObjects(ctx: Context) {
     if (defaults) {
       object.script.push(defaults);
     }
+    const placed = new Map<EntryBlock[], { x: number; y: number }>();
     for (const member of object.node.body) {
-      if (member.type !== 'Event') continue;
-      const thread = compileEvent(member, ctx);
-      if (!thread) continue;
+      if (member.type !== 'Event' && member.type !== 'RawThread') continue;
+      const thread = member.type === 'Event' ? compileEvent(member, ctx) : compileRawThread(member, ctx);
+      if (!thread || !thread[0]) continue;
       ctx.applyComment(member, thread[0]);
       object.script.push(thread);
+      if (member.pos) placed.set(thread, member.pos);
     }
     layoutThreads(object.script);
+    for (const [thread, pos] of placed) { thread[0]!.x = pos.x; thread[0]!.y = pos.y; }
     ctx.object = null;
     ctx.locals = new Map();
   }
@@ -826,10 +870,11 @@ function assemble(program: ProgramNode, ctx: Context, options: CompileOptions): 
     variables: ctx.variables,
     messages: ctx.messages,
     functions: ctx.functions.map((fn) => ({
+      ...fn.extra,
       id: fn.id,
       type: fn.type ?? 'normal',
       localVariables: fn.localVariables ?? [],
-      useLocalVariables: (fn.localVariables ?? []).length > 0,
+      useLocalVariables: typeof fn.extra?.useLocalVariables === 'boolean' ? fn.extra.useLocalVariables : (fn.localVariables ?? []).length > 0,
       content: JSON.stringify(fn.content ?? []),
     })),
     tables: ctx.tables,

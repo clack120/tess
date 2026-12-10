@@ -4,6 +4,7 @@ import { addNum, subNum, mulNum, divNum } from '@entropy/core/entry-values';
 import { didYouMean, orHint } from '@entropy/core';
 import { requireMinMax, requirePowerRefiner, requireStoreFlag } from './runtime.ts';
 import { requireStringHelper } from './string-functions.ts';
+import { compileRawBlock } from './raw.ts';
 import { BUILTIN_FUNCTIONS, OPTION_KEYWORDS, STATE_VALUES, STORE_FLAG_ON } from '@entropy/core';
 import { expansionBlock, expansionField } from '@entropy/core';
 import type {
@@ -102,6 +103,9 @@ export function compileAnyValue(node: Expr | null | undefined, ctx: Context): En
 
 function compileExpression(node: Expr, ctx: Context): EntryBlock | null {
   switch (node.type) {
+    case 'RawBlock': return compileRawBlock(node, ctx);
+    case 'RawField':
+      return ctx.error(node, '원시 값(@null, @field, @json, \'문자열\')은 @entry. 블록의 인자 자리에서만 쓸 수 있습니다.');
     case 'Number': return ctx.number(node.value);
     case 'String': return ctx.text(node.value);
     case 'Boolean': return ctx.block(node.value ? 'True' : 'False', [null]);
