@@ -72,7 +72,8 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
     };
   }
 
-  const semantic = validate(loaded.ast, source, loaded.sources);
+  const checks = options.checks !== false;
+  const semantic = checks ? validate(loaded.ast, source, loaded.sources) : { errors: [], warnings: [] };
   timer.mark('의미 검증');
   const comments = options.comments ?? buildCommentMap(loaded.ast, loaded.sources);
   timer.mark('주석 모으기');
@@ -95,7 +96,7 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
   collectObjects(program, ctx);
   collectFunctions(program, ctx);
   collectMessages(program, ctx);
-  diagnoseEntryRisks(ctx);
+  if (checks) diagnoseEntryRisks(ctx);
   timer.mark('심볼 · 리소스 수집');
 
   compileFunctions(ctx);
@@ -118,7 +119,7 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
       help: '큰 정적 리스트와 반복 생성된 블록부터 줄이세요. 저장 문서의 다른 필드와 저장 형식이 차지하는 용량은 작품과 계정마다 다르므로 이 기준 이하에서도 저장에 실패할 수 있습니다. .ent 압축 크기와 자산 크기는 별개입니다.',
     });
   }
-  const verificationProblems = verifyEntryProject(project, { references: false, rawBlockIds: ctx.rawBlockIds });
+  const verificationProblems = checks ? verifyEntryProject(project, { references: false, rawBlockIds: ctx.rawBlockIds }) : [];
   for (const problem of verificationProblems) {
     ctx.error(program, `엔트리에서 안전하게 열 수 없는 작품이 만들어졌습니다: ${problem}`, {
       code: 'E9001',
@@ -297,8 +298,10 @@ function makeVariable(
   ctx: Context,
   objectId: string | null,
 ): EntryVariable | null {
-  // Entry offers cloud and real-time storage on global variables only.
-  if (node.scope && objectId) {
+  // Entry's panel offers cloud and real-time storage on global variables only, but it loads and runs a
+  // real-time variable that belongs to an object (EntryJS variable.js reads isRealTime whatever the owner),
+  // and older saves contain them. Shared and stored variables stay global.
+  if (node.scope && node.scope !== 'realtime' && objectId) {
     ctx.error(node, `'${node.scope}' 는 오브젝트 안의 변수·리스트에는 쓸 수 없습니다. 전역 선언에만 붙일 수 있습니다.`);
   }
   // The save manager recognizes stored globals by their @ prefix.
@@ -715,7 +718,7 @@ function compileFunctions(ctx: Context) {
     const params = fn.isValue ? [field, null, null, returnValue] : [field, null];
     const create = ctx.block(fn.isValue ? 'function_create_value' : 'function_create', params, [statements]);
     ctx.applyComment(declared, create);
-    if (declared.create !== undefined) applyCreateMeta(create, declared.create, declared, ctx);
+    const threadIndex = declared.create !== undefined ? applyCreateMeta(create, declared.create, declared, ctx) : undefined;
     create.x = declared.pos?.x ?? 50;
     create.y = declared.pos?.y ?? 30;
     const detached = (declared.rawThreads ?? []).map(thread => {
@@ -727,7 +730,8 @@ function compileFunctions(ctx: Context) {
     fn.localVariables = [...ctx.funcScope.localVars].map(
       ([, local]) => ({ id: local.id, name: local.displayName, value: local.value ?? 0 }),
     );
-    fn.content = [[create], ...detached];
+    fn.content = detached;
+    fn.content.splice(Math.min(threadIndex ?? 0, detached.length), 0, [create]);
     fn.type = fn.isValue ? 'value' : 'normal';
     if (declared.entity !== undefined) applyEntityMeta(fn, declared.entity, declared, ctx);
 

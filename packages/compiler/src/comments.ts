@@ -29,7 +29,7 @@ export function makeComment(value: string): EntryComment {
     x: 240,
     y: -10,
     width: 160,
-    height: 100,
+    height: 160,
     value,
     readOnly: false,
     visible: true,

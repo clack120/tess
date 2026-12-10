@@ -3,7 +3,7 @@ import type {
   CstNode, IParserErrorMessageProvider, IToken, ParserMethod, TokenType,
 } from 'chevrotain';
 import {
-  ALL_TOKENS, ASSIGN_OPERATORS, Assign, AtCreate, AtEntity, AtField, AtHeader, AtJson, AtMeta, AtNull, AtPos, AtThread,
+  ALL_TOKENS, ASSIGN_OPERATORS, Assign, AtCreate, AtEntity, AtField, AtBackup, AtHeader, AtJson, AtMeta, AtNull, AtPos, AtThread,
   ColorLiteral, Colon, Comma, Eq, Ge, Gt,
   IdentLike, Identifier, IntDiv, LBrace, LParen, LSquare, Le, Lt, Minus, Ne,
   NumberLiteral, Percent, Plus, Pow, Question, RBrace, RParen, RSquare, RawBlockHead,
@@ -1348,7 +1348,7 @@ export class EntropyParser extends CstParser {
       $.CONSUME(RSquare);
     });
 
-    // `@entry.type(args) @meta '{...}' {first list} {second list}`: any block in any slot.
+    // `@entry.type(args) @backup(args) @meta '{...}' {first list} {second list}`: any block in any slot.
     $.RULE('rawBlock', () => {
       $.OR([
         { ALT: () => $.CONSUME(RawBlockHead, { LABEL: 'head' }) },
@@ -1362,6 +1362,12 @@ export class EntropyParser extends CstParser {
       $.CONSUME(LParen);
       $.MANY_SEP({ SEP: Comma, DEF: () => $.SUBRULE($.expr, { LABEL: 'args' }) });
       $.CONSUME(RParen);
+      $.OPTION2(() => {
+        $.CONSUME(AtBackup);
+        $.CONSUME2(LParen);
+        $.MANY_SEP2({ SEP: Comma, DEF: () => $.SUBRULE2($.expr, { LABEL: 'backup' }) });
+        $.CONSUME2(RParen);
+      });
       $.OPTION(() => {
         $.CONSUME(AtMeta);
         $.CONSUME(RawString, { LABEL: 'meta' });

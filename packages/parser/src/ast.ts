@@ -82,6 +82,8 @@ export interface RawBlockNode extends Base {
   type: 'RawBlock';
   blockType: string;
   args: Expr[];
+  // Entry's `_backupParams` (the arguments before the function's signature changed), or null.
+  backup: Expr[] | null;
   // JSON text of the extra block fields (flags and unknown keys), or null.
   meta: string | null;
   // One entry per statement list; null is an Entry null list.

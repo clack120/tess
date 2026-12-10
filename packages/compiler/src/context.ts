@@ -26,7 +26,8 @@ export function makeBlock(
     params,
     statements,
     movable: null,
-    deletable: 1,
+    // Entry makes a function's definition block undeletable (EntryJS function.js, the block a new function starts with).
+    deletable: type === 'function_create' || type === 'function_create_value' ? false : 1,
     emphasized: false,
     readOnly: null,
     copyable: !['function_create', 'function_create_value', 'function_field_label', 'function_field_string', 'function_field_boolean'].includes(type),

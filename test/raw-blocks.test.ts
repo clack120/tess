@@ -190,3 +190,40 @@ test('a general-form block cannot hide a syntax error: bad lists are reported', 
   const broken = compileProject(body(`      @entry.repeat_basic(3) { forward 1`), { path: '/work/entry.etp' });
   assert.ok(broken.errors.length > 0);
 });
+
+test('_backupParams and a function definition flag come back exactly', () => {
+  const call = block('func_x1', [num('1')]);
+  (call as any)._backupParams = [num('7'), null];
+  const source = roundTrip(projectOf([[hat(), call]], {
+    functions: [{
+      id: 'x1', type: 'normal', fieldNames: [], localVariables: [],
+      content: JSON.stringify([[{ ...block('function_create', [block('function_field_label', ['f', null])]), deletable: false, copyable: false }, block('wait_second', [num('1')])]]),
+    }],
+  } as never));
+  assert.match(source, /@backup\(/);
+});
+
+test('a function whose definition is not the first stack keeps its place', () => {
+  const create = { ...block('function_create', [block('function_field_label', ['f', null])]), deletable: false, copyable: false };
+  const source = roundTrip(projectOf([[hat()]], {
+    functions: [{
+      id: 'x1', type: 'normal', fieldNames: [], localVariables: [],
+      content: JSON.stringify([[block('comment')], [create, block('wait_second', [num('1')])]]),
+    }],
+  } as never));
+  assert.match(source, /"threadIndex":1/);
+});
+
+test('a block comment keeps its size and open state', () => {
+  const commented = { ...block('wait_second', [num('1')]), comment: { id: 'c1', x: 0, y: 0, width: 220, height: 90, value: ' note ', isOpened: false } };
+  roundTrip(projectOf([[hat(), commented]]));
+});
+
+test('a realtime variable that belongs to an object compiles', () => {
+  const source = 'project:\n  title "t"\nend\nscene "s":\n  object "o":\n    realtime var rt = 0\n    when start do\n      rt = 1\n    end\n  end\nend\n';
+  const result = compileProject(source, { path: '/work/entry.etp' });
+  assert.deepEqual(result.errors.map(error => error.message), []);
+  const variable = result.project!.variables.find(item => item.name === 'rt') as any;
+  assert.equal(variable.isRealTime, true);
+  assert.ok(variable.object);
+});

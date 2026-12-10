@@ -225,6 +225,7 @@ export function validate(
     }
     if (statement.type === 'RawBlock') {
       walkExpressions(statement.args, ctx);
+      walkExpressions(statement.backup, ctx);
       for (const list of statement.lists) {
         if (list) walkStatements(list, { ...ctx, loopDepth: Math.max(ctx.loopDepth, 1), scope: new Set(ctx.scope) });
       }
@@ -350,6 +351,7 @@ export function validate(
     const node = value as AnyNode;
     if (node.type === 'RawBlock') {
       walkExpressions(node.args, ctx);
+      walkExpressions(node.backup, ctx);
       for (const list of node.lists as Array<Stmt[] | null>) {
         if (list) walkStatements(list, { ...ctx, loopDepth: Math.max(ctx.loopDepth, 1), scope: new Set(ctx.scope) });
       }

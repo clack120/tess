@@ -12,7 +12,7 @@ export interface EntryBlock {
   params: EntryParam[];
   statements: EntryBlock[][];
   movable: number | null;
-  deletable: number;
+  deletable: number | boolean;
   emphasized: boolean;
   readOnly: number | null;
   copyable: boolean;
@@ -257,6 +257,8 @@ export interface CompileOptions {
   // Strict mode rejects errors and promotes notices; loose mode keeps valid statements.
   strict?: boolean;
   cache?: CompileCache;
+  // false skips the checks that only produce diagnostics (semantic validation, risk notes, schema verification).
+  checks?: boolean;
   seed?: string;
   sources?: Map<string, string> | null;
   comments?: Map<string, string>;

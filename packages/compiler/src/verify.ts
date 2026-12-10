@@ -102,7 +102,7 @@ export function verifyEntryProject(
   const functionParamCounts = new Map<string, number>();
   for (const fn of functions) {
     try {
-      const create = parseEntryBlockData<AnyBlock>(fn.content)?.[0]?.[0];
+      const create = definitionBlock(parseEntryBlockData<AnyBlock>(fn.content));
       let count = 0;
       let field = create?.params?.[0];
       while (field && typeof field === 'object') {
@@ -304,7 +304,7 @@ export function verifyEntryProject(
       add(`함수 '${fn.id}': content 가 JSON 문자열 또는 블록 배열이 아닙니다.`);
       continue;
     }
-    const create = content?.[0]?.[0];
+    const create = definitionBlock(content);
     if (!create || !['function_create', 'function_create_value'].includes(create.type)) {
       add(`함수 '${fn.id}': 정의 블록이 function_create 계열이 아닙니다.`);
       continue;
@@ -326,6 +326,11 @@ export function verifyEntryProject(
   }
 
   return problems;
+}
+
+// The definition stack is not always the first: EntryJS finds it by its first block's type.
+function definitionBlock(content: AnyBlock[][] | undefined): AnyBlock | undefined {
+  return content?.find(thread => ['function_create', 'function_create_value'].includes(thread?.[0]?.type as string))?.[0];
 }
 
 function collectParamTypes(node: unknown, verbatim: ReadonlySet<string>): Set<string> {

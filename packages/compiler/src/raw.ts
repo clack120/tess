@@ -41,6 +41,15 @@ function resolveReference(kind: ReferenceKind, text: string, node: Node, ctx: Co
     ctx.error(node, `변수 '${text}' 을(를) 찾을 수 없습니다.`);
     return null;
   }
+  // `~object:name` is also a picture or sound of another object.
+  if (text.startsWith('~') && (kind === 'picture' || kind === 'sound')) {
+    const cut = text.indexOf(':');
+    const owner = cut > 0 ? ctx.objectByName.get(text.slice(1, cut)) : undefined;
+    const found = (kind === 'picture' ? owner?.pictures : owner?.sounds)?.get(text.slice(cut + 1));
+    if (found) return found.id;
+    ctx.error(node, `${kind === 'picture' ? '모양' : '소리'} '${text}' 을(를) 찾을 수 없습니다.`);
+    return null;
+  }
   // `~function:index` is a local variable of another function, counted from zero.
   if (text.startsWith('~') && kind === 'funcLocal') {
     const cut = text.lastIndexOf(':');
@@ -90,14 +99,12 @@ function rawParam(arg: Expr, ctx: Context): { ok: true; value: EntryParam } | { 
   return block ? { ok: true, value: block } : { ok: false };
 }
 
-// Build the block exactly as written: no defaults, no reordering, no normalisation.
-export function compileRawBlock(node: RawBlockNode, ctx: Context): EntryBlock | null {
+// The parameters of a block written in the general form: names in reference slots become IDs.
+function rawArgs(args: Expr[], type: string, ctx: Context): EntryParam[] | null {
   const params: EntryParam[] = [];
   let failed = false;
-  const type = resolveType(node.blockType, node, ctx);
-  if (type === null) failed = true;
-  node.args.forEach((arg, index) => {
-    const kind = arg.type === 'RawField' && arg.kind === 'string' ? referenceKind(type ?? node.blockType, index) : null;
+  args.forEach((arg, index) => {
+    const kind = arg.type === 'RawField' && arg.kind === 'string' ? referenceKind(type, index) : null;
     if (kind && arg.type === 'RawField' && arg.kind === 'string') {
       const id = resolveReference(kind, arg.value, arg, ctx);
       if (id === null) failed = true;
@@ -108,6 +115,17 @@ export function compileRawBlock(node: RawBlockNode, ctx: Context): EntryBlock | 
     if (param.ok) params.push(param.value);
     else failed = true;
   });
+  return failed ? null : params;
+}
+
+// Build the block exactly as written: no defaults, no reordering, no normalisation.
+export function compileRawBlock(node: RawBlockNode, ctx: Context): EntryBlock | null {
+  let failed = false;
+  const type = resolveType(node.blockType, node, ctx);
+  if (type === null) failed = true;
+  const params = rawArgs(node.args, type ?? node.blockType, ctx);
+  const backup = node.backup ? rawArgs(node.backup, type ?? node.blockType, ctx) : null;
+  if (params === null || (node.backup && backup === null)) failed = true;
   const lists: Array<EntryBlock[] | null> = [];
   for (const list of node.lists) lists.push(list === null ? null : compileStatements(list, ctx));
   let meta: Record<string, unknown> | null = null;
@@ -122,7 +140,8 @@ export function compileRawBlock(node: RawBlockNode, ctx: Context): EntryBlock | 
   if (failed) return null;
   const previous = ctx.currentNode;
   ctx.currentNode = node;
-  const block = ctx.block(type!, params, lists as EntryBlock[][]);
+  const block = ctx.block(type!, params!, lists as EntryBlock[][]);
+  if (backup) (block as unknown as Record<string, unknown>)._backupParams = backup;
   ctx.currentNode = previous;
   // Entry's flags as they are on an ordinary block, not the compiler's per-type choices.
   Object.assign(block, { movable: null, deletable: 1, emphasized: false, readOnly: null, copyable: true, assemble: true });
@@ -131,16 +150,21 @@ export function compileRawBlock(node: RawBlockNode, ctx: Context): EntryBlock | 
   return block;
 }
 
-// Fields from `@create '{json}'` on a function definition block.
-export function applyCreateMeta(block: EntryBlock, text: string, node: Node, ctx: Context): void {
+// Fields from `@create '{json}'` on a function definition block. Returns `threadIndex`, the place of
+// the definition among the function's stacks, when it is not the first.
+export function applyCreateMeta(block: EntryBlock, text: string, node: Node, ctx: Context): number | undefined {
   const parsed = parseJson(text, node, ctx);
-  if (!parsed.ok) return;
+  if (!parsed.ok) return undefined;
   if (!parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
     ctx.error(node, '@create 는 JSON 객체여야 합니다.');
-    return;
+    return undefined;
   }
+  let threadIndex: number | undefined;
   for (const [key, value] of Object.entries(parsed.value as Record<string, unknown>)) {
-    if (key === 'params' && Array.isArray(value)) {
+    if (key === 'threadIndex') {
+      if (Number.isInteger(value) && (value as number) > 0) threadIndex = value as number;
+      else ctx.error(node, 'threadIndex 는 1 이상의 정수여야 합니다.');
+    } else if (key === 'params' && Array.isArray(value)) {
       // Parameters after the label fields, when they are not the compiler's usual ones.
       const isValue = block.type === 'function_create_value';
       value.forEach((item, index) => { if (!(isValue && index === 2)) block.params[index + 1] = item as EntryParam; });
@@ -148,6 +172,7 @@ export function applyCreateMeta(block: EntryBlock, text: string, node: Node, ctx
     } else if (!OWN_FIELDS.has(key)) (block as unknown as Record<string, unknown>)[key] = value;
   }
   ctx.rawBlockIds.add(block.id);
+  return threadIndex;
 }
 
 // Fields from `@entity '{json}'` on a function: its type, other fields, and local variable names and values.

@@ -894,6 +894,7 @@ export class EntropyAstVisitor extends BaseVisitor {
       type: 'RawBlock',
       blockType: ctx.head ? ctx.head[0].image.slice('@entry.'.length) : decodeString(ctx.quotedType[0].image),
       args: (ctx.args ?? []).map((arg: CstNode) => this.visit(arg)),
+      backup: ctx.AtBackup ? (ctx.backup ?? []).map((arg: CstNode) => this.visit(arg)) : null,
       meta: ctx.meta ? decodeString(ctx.meta[0].image) : null,
       lists: (ctx.lists ?? []).map((list: CstNode) => this.visit(list)),
       loc: nodeLoc(node),

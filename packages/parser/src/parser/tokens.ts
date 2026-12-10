@@ -130,6 +130,7 @@ export const AtJson = word('AtJson', 'json');
 export const AtThread = word('AtThread', 'thread');
 export const AtPos = word('AtPos', 'at');
 export const AtMeta = word('AtMeta', 'meta');
+export const AtBackup = word('AtBackup', 'backup');
 export const AtHeader = word('AtHeader', 'header');
 export const AtCreate = word('AtCreate', 'create');
 export const AtEntity = word('AtEntity', 'entity');
@@ -197,7 +198,7 @@ export const ALL_TOKENS = [
   WhiteSpace,
   ColorLiteral,
   Comment,
-  RawBlockHead, RawBlockQuoted, AtNull, AtField, AtJson, AtThread, AtPos, AtMeta, AtHeader, AtCreate, AtEntity,
+  RawBlockHead, RawBlockQuoted, AtNull, AtField, AtJson, AtThread, AtPos, AtMeta, AtBackup, AtHeader, AtCreate, AtEntity,
   StringLiteral,
   RawString,
   NumberLiteral,
