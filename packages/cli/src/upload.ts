@@ -12,6 +12,8 @@
 //
 // The editor's own file upload (/rest/picture/upload, /rest/sound/upload)
 // is not used: it turns PNGs into 8-bit ones and MP3s into 96 kb/s ones.
+// SVG pictures are the exception: the player loads the PNG that only the
+// editor's upload makes, so they go through /rest/picture/upload.
 // A name already on the server keeps its first file, and a different file
 // under it is silently dropped, so every name is checked before uploading
 // and a taken one is replaced by a name derived from the file's contents.
@@ -241,11 +243,16 @@ export async function upload({ project, files }: UploadSource, options: UploadOp
   const pending: Media[] = [];
   const claimed = new Set<string>();
   for (const item of media) {
+    if (needsEditorUpload(item)) continue;
     const state = await claimName(item, request, claimed);
     if (state === 'stored') result.reused.push(item.name); else pending.push(item);
   }
+  // Entry's player asks for the PNG of every SVG picture. Only the editor's
+  // own upload makes that PNG, so SVGs go there and the server names them.
+  const editor = media.filter(needsEditorUpload);
+  for (const item of editor) await uploadSvg(session, item, request, result);
   for (const item of media) applyName(item);
-  log(`엔트리에 이미 있는 파일 ${result.reused.length}개, 올릴 파일 ${pending.length}개`);
+  log(`엔트리에 이미 있는 파일 ${result.reused.length}개, 올릴 파일 ${pending.length + editor.length}개`);
 
   if (target.kind === 'new-project') {
     const name = typeof project.name === 'string' ? project.name : '작품';
@@ -449,6 +456,49 @@ function storedPath(item: Media): string {
     : `/uploads/${name.slice(0, 2)}/${name.slice(2, 4)}/${name}.${item.ext}`;
 }
 
+function needsEditorUpload(item: Media): boolean {
+  return item.kind === 'picture' && item.ext === 'svg';
+}
+
+/** The filename in the reply of /rest/picture/upload, whichever shape it has. */
+export function uploadedFilename(response: unknown): string | undefined {
+  const rows = Array.isArray(response) ? response : (response as { uploads?: unknown })?.uploads ?? [response];
+  const row = (Array.isArray(rows) ? rows[0] : undefined) as { filename?: unknown } | undefined;
+  const name = row?.filename;
+  return typeof name === 'string' && /^[a-z0-9]{4,64}$/i.test(name) ? name : undefined;
+}
+
+/** Uploads an SVG through the editor and waits until both .svg and .png are served. */
+async function uploadSvg(session: EntrySession, item: Media, request: typeof fetch, result: UploadResult): Promise<void> {
+  const form = new FormData();
+  form.set('type', 'user');
+  form.set('uploadFile0', new File([new Uint8Array(item.bytes)], `${String(item.records[0]!.name ?? 'image').replace(/[\\/]/g, '_')}.svg`, { type: 'image/svg+xml' }));
+  let filename: string | undefined;
+  try {
+    filename = uploadedFilename(await session.upload('/rest/picture/upload', form));
+  } catch (error) {
+    result.failed.push(`${label(item)}: ${error instanceof Error ? error.message : error}`);
+    return;
+  }
+  if (!filename) {
+    result.failed.push(`${label(item)}: 엔트리가 올린 파일의 이름을 돌려주지 않았습니다.`);
+    return;
+  }
+  item.name = filename;
+  if (!await storedSame(item, request, 5)) result.failed.push(`${label(item)}: 서버에 올린 SVG가 보이지 않습니다.`);
+  if (!await mediaServed({ ...item, ext: 'png' }, request, 5)) result.failed.push(`${label(item)}: 엔트리가 PNG를 만들지 않았습니다.`);
+}
+
+async function mediaServed(item: Media, request: typeof fetch, attempts: number): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetchMedia(item, request, 'HEAD');
+    await response.body?.cancel().catch(() => {});
+    if (response.ok) return true;
+    if (attempt >= attempts) return false;
+    await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+  }
+}
+
 /** Leaves `item.name` free or holding these bytes; returns which. */
 async function claimName(item: Media, request: typeof fetch, claimed: Set<string>): Promise<'free' | 'stored'> {
   const candidates = [item.name, contentName(item.bytes, 0), contentName(item.bytes, 1)];
@@ -469,7 +519,7 @@ async function serverState(item: Media, request: typeof fetch): Promise<'free' |
   const response = await fetchMedia(item, request, 'HEAD');
   if (response.status === 404) return 'free';
   if (!response.ok) throw new Error(`${label(item)}: 서버의 파일을 확인하지 못했습니다 (HTTP ${response.status}).`);
-  if (Number(response.headers.get('content-length')) !== item.bytes.length) return 'taken';
+  if (item.ext !== 'svg' && Number(response.headers.get('content-length')) !== item.bytes.length) return 'taken';
   return await storedSame(item, request, 1) ? 'stored' : 'taken';
 }
 
@@ -478,13 +528,28 @@ async function storedSame(item: Media, request: typeof fetch, attempts: number):
     const response = await fetchMedia(item, request, 'GET');
     if (response.ok) {
       const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.equals(item.bytes)) return true;
+      if (sameMedia(item, bytes)) return true;
     } else {
       await response.body?.cancel().catch(() => {});
     }
     if (attempt >= attempts) return false;
     await new Promise(resolve => setTimeout(resolve, attempt * 1000));
   }
+}
+
+/**
+ * The CDN serves SVGs after Entry re-serialized them: `<path/>` becomes
+ * `<path></path>` and the final newline goes. Such a file is the same picture,
+ * so an SVG is compared by its normalized text; every other file byte for byte.
+ */
+export function sameMedia(item: Pick<Media, 'ext' | 'bytes'>, stored: Buffer): boolean {
+  if (stored.equals(item.bytes)) return true;
+  if (item.ext !== 'svg') return false;
+  return normalizeSvg(stored) === normalizeSvg(item.bytes);
+}
+
+function normalizeSvg(bytes: Buffer): string {
+  return bytes.toString('utf-8').trim().replace(/<([A-Za-z][\w:.-]*)((?:\s[^<>]*?)?)\s*\/>/g, '<$1$2></$1>');
 }
 
 async function fetchMedia(item: Media, request: typeof fetch, method: 'GET' | 'HEAD'): Promise<Response> {
