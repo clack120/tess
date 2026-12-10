@@ -116,6 +116,12 @@ export interface PassState {
   dropSynthetic: Set<string>;
   // Function entries whose own fields (type, local variables) must be written out.
   rawEntities: Set<RawEntity>;
+  // The original project's canonical code, built once for all passes.
+  original?: import('./exact.ts').ExactOwner[];
+  // Owners (by label) that differed in the last pass; later passes compare only these. Undefined means all.
+  dirty?: Set<string>;
+  // Parsed files of the check's compiles, reused for text that did not change.
+  cache?: import('../../compiler/src/types.ts').CompileCache;
 }
 
 export interface DecompileContext {

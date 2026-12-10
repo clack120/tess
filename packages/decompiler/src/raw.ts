@@ -44,6 +44,8 @@ export function rawField(value: unknown): string {
 // Names the compiler cannot resolve from here (another object's variable, a missing function local)
 // make the block unwritable in the normal syntax, and the compiler would stop on them.
 export function mustBeRaw(block: RawBlock, ctx: DecompileContext): boolean {
+  // The normal syntax has no place for the arguments a function call had before its function changed.
+  if (Array.isArray(block._backupParams)) return true;
   const type = String(block.type ?? '');
   const params = Array.isArray(block.params) ? block.params : [];
   for (let index = 0; index < params.length; index += 1) {
@@ -109,7 +111,16 @@ function referenceName(kind: ReferenceKind, id: string, ctx: DecompileContext): 
       // Only the resources of the object the script runs for can be named.
       const owner = ctx.inFunction ? ctx.functionOwnerId : ctx.objectId;
       const resources = owner ? ctx.resourcesByObject.get(owner) : undefined;
-      return (kind === 'picture' ? resources?.pictures : resources?.sounds)?.get(id)?.identifier ?? null;
+      const own = (kind === 'picture' ? resources?.pictures : resources?.sounds)?.get(id)?.identifier;
+      if (own !== undefined) return own;
+      // Another object's picture or sound is named by that object, as its variables are.
+      for (const other of ctx.resourceOwnersById.get(id) ?? []) {
+        const info = ctx.resourcesByObject.get(other);
+        const name = (kind === 'picture' ? info?.pictures : info?.sounds)?.get(id)?.identifier;
+        const object = ctx.objectsById.get(other);
+        if (name !== undefined && object) return `~${object.identifier}:${name}`;
+      }
+      return null;
     }
   }
 }
@@ -138,15 +149,16 @@ interface RawParts {
 }
 
 function rawParts(block: RawBlock, ctx: DecompileContext, read: (child: any) => string): RawParts {
-  const params = Array.isArray(block.params) ? block.params : [];
   const type = String(block.type ?? '');
-  const args = params.map((param: unknown, index: number) => {
+  const argsOf = (params: unknown[]) => params.map((param: unknown, index: number) => {
     if (isBlockValue(param)) return read(param);
     const kind = typeof param === 'string' ? referenceKind(type, index) : null;
     return kind ? referenceParam(kind, param as string, ctx) : rawField(param);
   });
+  const args = argsOf(Array.isArray(block.params) ? block.params : []);
+  const backup = Array.isArray(block._backupParams) ? ` @backup(${argsOf(block._backupParams).join(', ')})` : '';
   const extras = blockExtras(block, true);
-  const meta = Object.keys(extras).length ? ` @meta ${metaString(extras)}` : '';
+  const meta = backup + (Object.keys(extras).length ? ` @meta ${metaString(extras)}` : '');
   const lists = (Array.isArray(block.statements) ? block.statements : []).map((list: unknown) => (
     Array.isArray(list) ? blocksToLines(list as RawBlock[], ctx) : null));
   return { head: `${rawType(typeName(type, ctx))}(${args.join(', ')})${meta}`, lists };
@@ -180,7 +192,8 @@ export function rawWhole(block: RawBlock, ctx: DecompileContext): string {
 export function anyMarked(block: unknown, marked: Set<RawBlock>): boolean {
   if (!isBlockValue(block)) return false;
   if (marked.has(block)) return true;
-  return (Array.isArray(block.params) ? block.params : []).some((param: unknown) => anyMarked(param, marked));
+  return (Array.isArray(block.params) ? block.params : []).some((param: unknown) => anyMarked(param, marked))
+    || (Array.isArray(block._backupParams) && block._backupParams.some((param: unknown) => anyMarked(param, marked)));
 }
 
 // Every flag of a function definition block, since the compiler's own defaults differ from Entry's.

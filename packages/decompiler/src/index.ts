@@ -1,7 +1,8 @@
 import { ProjectReader } from './reader.ts';
 import { positionLine, threadLines } from './raw.ts';
 import { normalizeCreate } from './exact.ts';
-import { compileResult, describeRemaining, locateDifferences } from './check.ts';
+import { compileResult, describeRemaining, locateDifferences, seedMarks } from './check.ts';
+import { createCompileCache } from '../../compiler/src/index.ts';
 import { imageSize } from '../../compiler/src/assets.ts';
 import { append, safeIdentifier, entropyString, entropyNumber, entropyLiteral, displayNamePart, resourceInfo } from './ident.ts';
 import {
@@ -136,12 +137,22 @@ function decompileExact(project: RawEntity, entries: TarEntry[], options: Decomp
     synthetic: new Map(), dropSynthetic: new Set(), rawEntities: new Set(),
   };
   const run = () => decompileProjectUnchecked(project, entries, { ...options, passState: state });
+  const clock = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now();
+  const debug = typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_EXACT;
+  let t0 = clock();
+  if (options.exact !== false) seedMarks(project, state);
   let result = run();
+  if (debug) console.error(`first decompile ${(clock() - t0).toFixed(0)} ms`);
   if (options.exact === false) return result;
   for (let pass = 0; pass < EXACT_PASSES; pass += 1) {
-    const rebuilt = compileResult(result);
+    t0 = clock();
+    state.cache ??= createCompileCache();
+    const rebuilt = compileResult(result, state.cache);
+    const t1 = clock();
     if (!rebuilt) break;
     let { changed, remaining } = locateDifferences(project, rebuilt, state);
+    if (debug) console.error(`  compile ${(t1 - t0).toFixed(0)} ms, locate ${(clock() - t1).toFixed(0)} ms`);
+    if (debug === '2') for (const line of describeRemaining(project, rebuilt, state).slice(0, 4)) console.error(`  left: ${line}`);
     // A stand-in declaration nothing refers to any more would add a variable the project never had.
     const text = [result.source, ...result.files.map(file => new TextDecoder().decode(file.data))].join('\n');
     for (const [id, identifier] of state.synthetic) {
@@ -153,7 +164,9 @@ function decompileExact(project: RawEntity, entries: TarEntry[], options: Decomp
       if (typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_EXACT) for (const line of describeRemaining(project, rebuilt, state).slice(0, 8)) console.error(`  left: ${line}`);
       break;
     }
+    t0 = clock();
     result = run();
+    if (debug) console.error(`  decompile ${(clock() - t0).toFixed(0)} ms`);
   }
   return result;
 }
@@ -746,9 +759,9 @@ function buildContext(
       (pic.imageType === 'svg' &&
         vectorIsBetter(entriesByPath.get(pic.fileurl ?? ''), pic.dimension));
     const useRaster = png !== null && !vector;
-    const ext = useRaster
-      ? '.png'
-      : safeExt(pic.imageType || extnameOf(pic.fileurl || '').slice(1), '.png');
+    // The compiler files .jpeg pictures as imageType jpg, so the text names them .jpg from the start.
+    const savedExt = safeExt(pic.imageType || extnameOf(pic.fileurl || '').slice(1), '.png');
+    const ext = useRaster ? '.png' : savedExt === '.jpeg' ? '.jpg' : savedExt;
     info.relativePath = registerAsset(info, 'image', ext, useRaster ? png : pic.fileurl);
     // Keep only SVG when explicitly requested; otherwise include its raster copy too.
     if (!useRaster && !ctx.keepSvg && png && info.relativePath?.endsWith('.svg')) {

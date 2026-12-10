@@ -1,6 +1,6 @@
 import { parseEntryBlockData } from '@entropy/core';
 import { referenceKind } from '@entropy/core';
-import { named } from './audit.ts';
+import { named } from './naming.ts';
 import type { RawBlock, RawEntity } from './types.ts';
 
 // An exact view of an Entry project's code: every block, param and statement list,
@@ -12,10 +12,13 @@ export interface ExactNode {
   key: string;
   // Digest of everything except the child blocks (type, parameter count, literals, extras).
   own: string;
-  pre?: string;
   type: string;
   params: Array<ExactNode | string>;
   statements: Array<ExactNode[] | null>;
+  // Entry's `_backupParams`: the arguments a function call had before its function's signature changed.
+  backup: Array<ExactNode | string> | null;
+  // Every other field that is kept: flags, extensions, comment, unknown keys.
+  meta: Record<string, unknown> | null;
   src: RawBlock;
 }
 
@@ -30,6 +33,8 @@ export interface ExactThread {
 export interface ExactOwner {
   kind: 'object' | 'function';
   label: string;
+  // Where the code lives in the project, for reports: `objects.<key>.script`, `functions.<key>.content`.
+  path: string;
   // The raw project entity (object or function) the threads came from.
   entity: RawEntity;
   threads: ExactThread[];
@@ -40,10 +45,22 @@ export interface ExactOwner {
 const DEFAULTS: Record<string, unknown> = {
   movable: null, deletable: 1, emphasized: false, readOnly: null, copyable: true, assemble: true,
 };
-// The compiler writes these blocks' editor flags itself, so they are not compared.
-const HEADER_TYPES = new Set(['function_create', 'function_create_value', 'function_field_label', 'function_field_string', 'function_field_boolean']);
-// `_backupParams` is Entry's cache of a function call's old arguments; it holds stale IDs.
+// Kept elsewhere or not at all: Entry gives every block a new ID on load and lays nested blocks out
+// itself (EntryJS block_view.js align), so only a script's first block keeps a position (see ExactThread).
+// Params, statements and `_backupParams` are compared as trees; extensions and the comment below.
 const SKIPPED = new Set(['id', 'x', 'y', 'type', 'params', 'statements', 'extensions', 'comment', '_backupParams']);
+
+// A comment as Entry keeps it: its size and state matter, its position and ID do not (Entry.Comment
+// positions it from the block when it has none, and `generateId` makes the ID).
+function canonicalComment(comment: unknown): Record<string, unknown> | null {
+  if (!comment || typeof comment !== 'object' || Array.isArray(comment)) return null;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(comment).sort()) {
+    if (key === 'id' || key === 'x' || key === 'y') continue;
+    out[key] = (comment as Record<string, unknown>)[key];
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 function safe(value: unknown): string {
   return JSON.stringify(value) ?? 'undefined';
@@ -65,28 +82,33 @@ function digest(text: string): string {
 // Canonical form of one block, built without recursion so deep scripts are safe.
 function build(root: RawBlock, labelOf: (id: string) => string | undefined, params: Map<string, string>): ExactNode {
   const done = new Map<object, ExactNode>();
+  const isBlock = (value: unknown): value is RawBlock => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
   const stack: Array<{ block: RawBlock; seen: boolean }> = [{ block: root, seen: false }];
   while (stack.length) {
     const top = stack[stack.length - 1]!;
     const block = top.block;
     if (done.has(block)) { stack.pop(); continue; }
     const params_ = Array.isArray(block.params) ? block.params : [];
+    const backup_ = Array.isArray(block._backupParams) ? block._backupParams : null;
     const lists = Array.isArray(block.statements) ? block.statements : [];
     if (!top.seen) {
       top.seen = true;
-      for (const param of params_) if (param && typeof param === 'object' && !Array.isArray(param) && !done.has(param)) stack.push({ block: param, seen: false });
+      for (const param of params_) if (isBlock(param) && !done.has(param)) stack.push({ block: param, seen: false });
+      if (backup_) for (const param of backup_) if (isBlock(param) && !done.has(param)) stack.push({ block: param, seen: false });
       for (const list of lists) if (Array.isArray(list)) for (const child of list) if (child && typeof child === 'object' && !done.has(child)) stack.push({ block: child, seen: false });
       if (stack[stack.length - 1] !== top) continue;
     }
     stack.pop();
     const type = typeof block.type === 'string' ? block.type : '';
-    const outParams = params_.map((param: unknown, index: number): ExactNode | string => {
-      if (param && typeof param === 'object' && !Array.isArray(param)) return done.get(param)!;
+    const read = (list: unknown[]) => list.map((param: unknown, index: number): ExactNode | string => {
+      if (isBlock(param)) return done.get(param)!;
       if (typeof param === 'string' && referenceKind(type, index)) return `ref:${labelOf(param) ?? `?${param}`}`;
       return safe(param);
     });
+    const outParams = read(params_);
+    const outBackup = backup_ ? read(backup_) : null;
     const outLists = lists.map((list: unknown) => Array.isArray(list)
-      ? list.map((child: RawBlock) => done.get(child) ?? ({ key: safe(child), own: safe(child), type: '', params: [], statements: [], src: child } as ExactNode))
+      ? list.map((child: RawBlock) => done.get(child) ?? ({ key: safe(child), own: safe(child), type: '', params: [], statements: [], backup: null, meta: null, src: child } as ExactNode))
       : null);
     let canonicalType = type;
     if (type.startsWith('func_')) canonicalType = `func:${labelOf(type.slice(5)) ?? `?${type.slice(5)}`}`;
@@ -94,19 +116,21 @@ function build(root: RawBlock, labelOf: (id: string) => string | undefined, para
     const meta: Record<string, unknown> = {};
     for (const key of Object.keys(block).sort()) {
       if (SKIPPED.has(key)) continue;
-      if (HEADER_TYPES.has(type) && Object.hasOwn(DEFAULTS, key)) continue;
       if (Object.hasOwn(DEFAULTS, key) && block[key] === DEFAULTS[key]) continue;
       meta[key] = block[key];
     }
     if (Array.isArray(block.extensions) && block.extensions.length) meta.extensions = block.extensions;
-    const comment = typeof block.comment?.value === 'string' ? block.comment.value.trimEnd() : '';
-    if (comment.trim()) meta.comment = comment;
+    const comment = canonicalComment(block.comment);
+    if (comment) meta.comment = comment;
+    const hasMeta = Object.keys(meta).length > 0;
     const ownText = safe([canonicalType, outParams.map(item => typeof item === 'string' ? item : null),
-      outLists.map(list => list === null ? null : list.length), Object.keys(meta).length ? meta : 0]);
+      outBackup && outBackup.map(item => typeof item === 'string' ? item : null),
+      outLists.map(list => list === null ? null : list.length), hasMeta ? meta : 0]);
     const own = digest(ownText);
     const key = digest(safe([canonicalType, outParams.map(item => typeof item === 'string' ? item : item.key),
-      outLists.map(list => list === null ? null : list.map(child => child.key)), Object.keys(meta).length ? meta : 0]));
-    done.set(block, { key, own, ...(typeof process !== 'undefined' && process.env?.ENTROPY_EXACT_PRE ? { pre: ownText } : {}), type: canonicalType, params: outParams, statements: outLists, src: block });
+      outBackup && outBackup.map(item => typeof item === 'string' ? item : item.key),
+      outLists.map(list => list === null ? null : list.map(child => child.key)), hasMeta ? meta : 0]));
+    done.set(block, { key, own, type: canonicalType, params: outParams, statements: outLists, backup: outBackup, meta: hasMeta ? meta : null, src: block });
   }
   return done.get(root)!;
 }
@@ -130,15 +154,11 @@ function normalizeThread(thread: RawBlock[]): RawBlock[] {
   return head && String(head.type).startsWith('function_create') ? [normalizeCreate(head, thread)] : thread;
 }
 
-// The definition stack first; the compiler writes it first and the order of the others is kept.
-function sortedThreads(threads: RawBlock[][]): RawBlock[][] {
-  const first = threads.findIndex(thread => thread[0]?.type?.startsWith('function_create'));
-  return first <= 0 ? threads : [threads[first]!, ...threads.slice(0, first), ...threads.slice(first + 1)];
-}
-
 export interface ExactOptions {
   // Parse an object's or function's code; lets callers keep block identities.
   read?(owner: RawEntity): RawBlock[][];
+  // Build only these owners (by label); the rest are left out.
+  only?: ReadonlySet<string>;
 }
 
 export function exactCode(project: RawEntity, options: ExactOptions = {}): ExactOwner[] {
@@ -179,15 +199,18 @@ export function exactCode(project: RawEntity, options: ExactOptions = {}): Exact
     }
   }
   for (const { item, key } of objects) {
-    const local = new Map(refs);
+    if (options.only && !options.only.has(`object:${key}`)) continue;
+    // A script can name another object's picture or sound by its ID too; the object's own resources win.
+    const own = new Map<string, string>();
     for (const kind of ['pictures', 'sounds']) {
       for (const { item: asset, key: label } of named(item.sprite?.[kind] ?? [], a => String(a.name))) {
-        local.set(asset.id, `objects[${key}].sprite.${kind}[${label}]`);
+        own.set(asset.id, `objects[${key}].sprite.${kind}[${label}]`);
       }
     }
-    const labelOf = (id: string) => local.get(id);
+    // Looked up in layers instead of copying every shared map for every owner.
+    const labelOf = (id: string) => own.get(id) ?? refs.get(id) ?? assets.get(id);
     result.push({
-      kind: 'object', label: `object:${key}`, entity: item, extra: '',
+      kind: 'object', label: `object:${key}`, path: `objects.${key}.script`, entity: item, extra: '',
       threads: read(item, 'script').map(thread => ({
         blocks: thread.map(block => build(block, labelOf, new Map())),
         source: thread,
@@ -196,7 +219,8 @@ export function exactCode(project: RawEntity, options: ExactOptions = {}): Exact
     });
   }
   for (const { item, key } of functions) {
-    const local = new Map([...assets, ...refs]);
+    if (options.only && !options.only.has(`function:${key}`)) continue;
+    const local = new Map<string, string>();
     const locals = named(item.localVariables ?? [], variable => String(variable.name));
     for (const { item: variable, key: name } of locals) local.set(variable.id, `local:${name}`);
     const blocks = read(item, 'content');
@@ -212,11 +236,11 @@ export function exactCode(project: RawEntity, options: ExactOptions = {}): Exact
       }
       field = field.params?.[1];
     }
-    const labelOf = (id: string) => local.get(id);
+    const labelOf = (id: string) => local.get(id) ?? refs.get(id) ?? assets.get(id);
     result.push({
-      kind: 'function', label: `function:${key}`, entity: item,
+      kind: 'function', label: `function:${key}`, path: `functions.${key}.content`, entity: item,
       extra: safe([item.type ?? 'normal', item.useLocalVariables ?? false, locals.map(({ item: variable }) => [variable.name, variable.value])]),
-      threads: sortedThreads(blocks).map(thread => ({
+      threads: blocks.map(thread => ({
         source: thread,
         blocks: normalizeThread(thread).map(block => build(block, labelOf, paramTypes)),
         x: thread[0]?.x, y: thread[0]?.y,
@@ -260,4 +284,90 @@ export function compareCode(before: RawEntity, after: RawEntity, options: { posi
     });
   }
   return { differences, threads, blocks };
+}
+
+export interface CodeChange {
+  path: string;
+  before: string;
+  after: string;
+}
+
+const MISSING = '(missing)';
+
+function shown(value: unknown): string {
+  const text = typeof value === 'string' ? value : safe(value);
+  return text.length > 160 ? `${text.slice(0, 157)}…` : text;
+}
+
+// Every place where two canonical blocks differ, by path. A block of another type is one difference;
+// otherwise the parameters, statement lists, backup parameters and other fields are compared in turn.
+function diffNode(a: ExactNode, b: ExactNode | undefined, path: string, out: CodeChange[]): void {
+  if (!b) { out.push({ path, before: a.type, after: MISSING }); return; }
+  if (a.key === b.key) return;
+  if (a.type !== b.type) { out.push({ path: `${path}.type`, before: a.type, after: b.type }); return; }
+  const side = (label: string, left: Array<ExactNode | string> | null, right: Array<ExactNode | string> | null) => {
+    if (!left && !right) return;
+    if (!left || !right) { out.push({ path: `${path}.${label}`, before: left ? `array(${left.length})` : MISSING, after: right ? `array(${right.length})` : MISSING }); return; }
+    if (left.length !== right.length) out.push({ path: `${path}.${label}.length`, before: String(left.length), after: String(right.length) });
+    left.forEach((item, index) => {
+      const other = right[index];
+      const at = `${path}.${label}[${index}]`;
+      if (typeof item === 'string') {
+        if (item !== other) out.push({ path: at, before: shown(item), after: other === undefined ? MISSING : typeof other === 'string' ? shown(other) : other.type });
+      } else if (typeof other === 'string' || other === undefined) {
+        out.push({ path: at, before: item.type, after: other === undefined ? MISSING : shown(other) });
+      } else diffNode(item, other, at, out);
+    });
+  };
+  side('params', a.params, b.params);
+  side('_backupParams', a.backup, b.backup);
+  if (a.statements.length !== b.statements.length) out.push({ path: `${path}.statements.length`, before: String(a.statements.length), after: String(b.statements.length) });
+  a.statements.forEach((list, index) => {
+    const other = b.statements[index];
+    const at = `${path}.statements[${index}]`;
+    if (!list || !other) {
+      if (list !== other) out.push({ path: at, before: list ? `array(${list.length})` : 'null', after: other ? `array(${other.length})` : other === null ? 'null' : MISSING });
+      return;
+    }
+    diffList(list, other, at, out);
+  });
+  const left = safe(a.meta), right = safe(b.meta);
+  if (left !== right) {
+    const keys = new Set([...Object.keys(a.meta ?? {}), ...Object.keys(b.meta ?? {})]);
+    for (const key of keys) {
+      const x = a.meta?.[key], y = b.meta?.[key];
+      if (safe(x) !== safe(y)) out.push({ path: `${path}.${key}`, before: x === undefined ? MISSING : shown(x), after: y === undefined ? MISSING : shown(y) });
+    }
+  }
+}
+
+function diffList(a: ExactNode[], b: ExactNode[], path: string, out: CodeChange[]): void {
+  if (a.length !== b.length) out.push({ path: `${path}.length`, before: String(a.length), after: String(b.length) });
+  a.forEach((node, index) => diffNode(node, b[index], `${path}[${index}]`, out));
+}
+
+// All differences between the code of two projects, as `compareEntryProjects` reports them. This is
+// the same canonical form `compareCode` and the decompiler's own check use, so the three agree.
+export function codeChanges(before: RawEntity, after: RawEntity, options: ExactOptions = {}): CodeChange[] {
+  const left = exactCode(before, options), right = exactCode(after);
+  const byLabel = new Map(right.map(owner => [owner.label, owner]));
+  const out: CodeChange[] = [];
+  for (const owner of left) {
+    const other = byLabel.get(owner.label);
+    if (!other) { out.push({ path: owner.path, before: `${owner.threads.length} threads`, after: MISSING }); continue; }
+    if (owner.extra !== other.extra) out.push({ path: `${owner.path}.header`, before: shown(owner.extra), after: shown(other.extra) });
+    if (owner.threads.length !== other.threads.length) out.push({ path: `${owner.path}.length`, before: String(owner.threads.length), after: String(other.threads.length) });
+    owner.threads.forEach((thread, index) => {
+      const peer = other.threads[index];
+      const at = `${owner.path}[${index}]`;
+      if (!peer) { out.push({ path: at, before: `${thread.blocks.length} blocks`, after: MISSING }); return; }
+      diffList(thread.blocks, peer.blocks, at, out);
+      if (typeof thread.x === 'number' && typeof thread.y === 'number' && (thread.x !== peer.x || thread.y !== peer.y)) {
+        out.push({ path: `${at}.position`, before: `${thread.x},${thread.y}`, after: `${peer.x},${peer.y}` });
+      }
+    });
+  }
+  const known = new Set(left.map(owner => owner.label));
+  for (const owner of right) if (!known.has(owner.label)) out.push({ path: owner.path, before: MISSING, after: `${owner.threads.length} threads` });
+  return out;
 }

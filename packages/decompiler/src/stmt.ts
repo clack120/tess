@@ -731,7 +731,9 @@ function resourceExpr(
   const getter = byId === ctx.picturesById ? 'get_pictures' : 'get_sounds';
   const raw = value?.type === getter ? value.params?.[0] : literalOf(value);
   const literal = raw === null ? null : String(raw);
-  if (literal !== null && byId.has(literal)) {
+  // A text block that happens to hold a resource's ID stays a text block: the name would compile to a
+  // resource block, and the next round (whose resources have new IDs) would write it as plain text.
+  if (literal !== null && byId.has(literal) && !(value && typeof value === 'object' && (value.type === 'text' || value.type === 'number'))) {
     const info = resourceInfo(ctx, literal, byId)!;
     // Keep forced IDs in global functions; object-owned functions can use local resource names.
     if (ctx.inFunction && !ownsResource(ctx, info)) return entropyString(literal);
@@ -788,9 +790,11 @@ export function functionDeclarationLines(
     }
     // A header or definition block that would not compile back as it was is written verbatim.
     if (fn.entity && ctx.rawEntities.has(fn.entity)) entity = ` @entity ${metaString(entityExtras(fn.entity))}`;
-    if (ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks)) {
-      if (p[0] && typeof p[0] === "object") header = ` @header ${rawWhole(p[0], ctx)}`;
-      create = ` @create ${metaString(createExtras(createBlock))}`;
+    // The compiler writes the definition stack first; one that was not first says where it was.
+    const threadIndex = createThread ? content.indexOf(createThread) : 0;
+    if (ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks) || threadIndex > 0) {
+      if (p[0] && typeof p[0] === "object" && (ctx.rawBlocks.has(createBlock) || anyMarked(p[0], ctx.rawBlocks))) header = ` @header ${rawWhole(p[0], ctx)}`;
+      create = ` @create ${metaString({ ...createExtras(createBlock), ...(threadIndex > 0 ? { threadIndex } : {}) })}`;
     }
   } finally {
     ctx.inFunction = previousInFunction;

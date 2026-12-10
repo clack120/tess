@@ -1,7 +1,9 @@
 import { compileProject } from '../../compiler/src/index.ts';
+import type { CompileCache } from '../../compiler/src/types.ts';
 import type { CompilerHost } from '../../compiler/src/host.ts';
 import { exactCode } from './exact.ts';
-import type { ExactNode, ExactThread } from './exact.ts';
+import { layoutThreads } from '../../compiler/src/layout.ts';
+import type { ExactNode, ExactOwner, ExactThread } from './exact.ts';
 import type { DecompileResult, PassState, RawBlock, RawEntity } from './types.ts';
 
 // Check a decompiled project by compiling it again, and say which blocks of the original
@@ -21,7 +23,7 @@ function resolvePath(base: string, target: string): string {
 
 const ROOT = '/project';
 
-export function compileResult(result: DecompileResult): RawEntity | null {
+export function compileResult(result: DecompileResult, cache?: CompileCache): RawEntity | null {
   const files = new Map<string, Uint8Array>();
   for (const file of [...result.files, ...result.assets]) files.set(resolvePath(ROOT, file.path), file.data);
   const host: CompilerHost = {
@@ -30,7 +32,8 @@ export function compileResult(result: DecompileResult): RawEntity | null {
     readFile: file => files.get(file) ?? null,
     readText: file => files.has(file) ? decoder.decode(files.get(file)!) : null,
   };
-  const compiled = compileProject(result.source, { path: `${ROOT}/entry.etp`, assetDirs: [ROOT], host });
+  // Only the project is compared, so the diagnostics-only passes are skipped; files whose text did not change keep their parse.
+  const compiled = compileProject(result.source, { path: `${ROOT}/entry.etp`, assetDirs: [ROOT], host, cache, checks: false });
   return (compiled.project as unknown as RawEntity | null) ?? null;
 }
 
@@ -40,11 +43,9 @@ interface Marks {
 }
 
 function mark(marks: Marks, node: ExactNode) {
-  if (!marks.blocks.has(node.src)) {
-    if (typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_MARK === node.type) console.error(`mark ${node.type} ${new Error().stack?.split('\n').slice(2, 5).map(line => line.trim().split(' ')[1]).join('<')}`);
-    marks.blocks.add(node.src);
-    marks.changed = true;
-  }
+  if (marks.blocks.has(node.src)) return;
+  marks.blocks.add(node.src);
+  marks.changed = true;
 }
 
 // A block that did not come back. Written in the general form once; if it is already, the
@@ -56,6 +57,7 @@ function markMissing(marks: Marks, node: ExactNode): void {
     const next = pending.pop()!;
     mark(marks, next);
     for (const param of next.params) if (typeof param !== 'string') pending.push(param);
+    for (const param of next.backup ?? []) if (typeof param !== 'string') pending.push(param);
     for (const list of next.statements) if (list) pending.push(...list);
   }
 }
@@ -101,8 +103,10 @@ function diffNode(before: ExactNode, after: ExactNode | undefined, marks: Marks)
   if (before.type !== after.type) { markMissing(marks, before); return; }
   // Look inside first: a body that came back with other blocks changes this block's shape too.
   const size = marks.blocks.size;
-  before.params.forEach((param, index) => {
-    const other = after.params[index];
+  const sides: Array<[Array<ExactNode | string>, Array<ExactNode | string> | null | undefined]> = [[before.params, after.params]];
+  if (before.backup) sides.push([before.backup, after.backup]);
+  for (const [list, peers] of sides) list.forEach((param, index) => {
+    const other = peers?.[index];
     if (typeof param === 'string') return;
     // A block that came back as a plain value, or not at all, did not compile.
     if (typeof other === 'string' || !other) {
@@ -120,27 +124,44 @@ function diffNode(before: ExactNode, after: ExactNode | undefined, marks: Marks)
     const other = after.statements[index];
     if (list && other) diffList(list, other, marks);
   });
-  // The children do not explain the difference, so this block itself is wrong.
-  if (marks.blocks.size === size) mark(marks, before);
+  // This block's own fields (type, literals, lists, flags) came back different, whatever its children did; or the
+  // children do not explain the difference. Either way the block itself is wrong, and waiting a pass to say so
+  // costs one more compile for every level of nesting.
+  if (before.own !== after.own || marks.blocks.size === size) mark(marks, before);
 }
 
 function threadKey(thread: ExactThread): string {
   return thread.blocks.map(block => block.key).join(',');
 }
 
-// One pass: compare the rebuilt project with the original, and record what must change.
+// One pass: compare the rebuilt project with the original, and record what must change. Only the owners that
+// differed last time are compared; when they all match, one full comparison confirms the rest still does.
 export function locateDifferences(
   original: RawEntity,
   rebuilt: RawEntity,
   state: PassState,
 ): { changed: boolean; remaining: number } {
-  const before = exactCode(original, { read: owner => state.reader.read(owner) });
-  const after = new Map(exactCode(rebuilt).map(owner => [owner.label, owner]));
+  let result = compareOwners(original, rebuilt, state, state.dirty);
+  if (!result.changed && state.dirty) result = compareOwners(original, rebuilt, state, undefined);
+  return result;
+}
+
+function compareOwners(
+  original: RawEntity,
+  rebuilt: RawEntity,
+  state: PassState,
+  only: Set<string> | undefined,
+): { changed: boolean; remaining: number } {
+  const before = (state.original ??= exactCode(original, { read: owner => state.reader.read(owner) }));
+  const after = new Map(exactCode(rebuilt, { only }).map(owner => [owner.label, owner]));
   const marks: Marks = { blocks: state.rawBlocks, changed: false };
+  const dirty = new Set<string>();
   let remaining = 0;
   for (const owner of before) {
+    if (only && !only.has(owner.label)) continue;
     const peer = after.get(owner.label);
-    if (!peer) { remaining += owner.threads.length; continue; }
+    const start = remaining;
+    if (!peer) { remaining += owner.threads.length; dirty.add(owner.label); continue; }
     if (owner.kind === 'function' && owner.extra !== peer.extra) {
       remaining += 1;
       if (!state.rawEntities.has(owner.entity)) { state.rawEntities.add(owner.entity); marks.changed = true; }
@@ -168,7 +189,9 @@ export function locateDifferences(
         remaining += 1;
       }
     });
+    if (remaining > start) dirty.add(owner.label);
   }
+  state.dirty = dirty;
   return { changed: marks.changed, remaining };
 }
 
@@ -188,4 +211,78 @@ export function describeRemaining(original: RawEntity, rebuilt: RawEntity, state
     });
   }
   return out;
+}
+
+const HEADER_COPYABLE_FALSE = new Set(['function_create', 'function_create_value', 'function_field_label', 'function_field_string', 'function_field_boolean']);
+
+// What the compiler gives a block written in the normal syntax, for a block comment.
+const DEFAULT_COMMENT: Record<string, unknown> = {
+  width: 160, height: 160, readOnly: false, visible: true, display: true, movable: true, isOpened: true, deletable: 1, type: 'comment',
+};
+
+// Fields only the general form can carry: any flag or unknown field, or a comment that is not the one the
+// compiler would make. Knowing this before the first compile saves the passes that would find it out.
+function needsGeneralForm(node: ExactNode): boolean {
+  // The flags the compiler gives a block of this type; the others are the usual defaults, which `meta` leaves out.
+  const header = HEADER_COPYABLE_FALSE.has(node.type);
+  const created = node.type === 'function_create' || node.type === 'function_create_value';
+  const meta = node.meta ?? {};
+  const noAssemble = node.type === 'function_field_string' || node.type === 'function_field_boolean';
+  if (header && meta.copyable !== false) return true;
+  if (noAssemble && meta.assemble !== false) return true;
+  if (created && meta.deletable !== false) return true;
+  for (const key of Object.keys(meta)) {
+    if (key === 'comment') continue;
+    if (key === 'copyable' && header) continue;
+    if (key === 'assemble' && noAssemble) continue;
+    if (key === 'deletable' && created) continue;
+    return true;
+  }
+  const comment = meta.comment as Record<string, unknown> | undefined;
+  if (!comment) return false;
+  for (const key of Object.keys(comment)) {
+    if (key !== 'value' && comment[key] !== DEFAULT_COMMENT[key]) return true;
+  }
+  return Object.keys(DEFAULT_COMMENT).some(key => !Object.hasOwn(comment, key));
+}
+
+// Where the compiler puts a script that has no `@at`: objects are laid out one below the other, and a
+// function's definition stack starts at 50,30 while its other stacks stay at 0,0.
+function autoPositions(owner: ExactOwner): Array<{ x: number; y: number } | undefined> {
+  if (owner.kind === 'function') {
+    const first = owner.threads.findIndex(thread => String(thread.source[0]?.type).startsWith('function_create'));
+    return owner.threads.map((_, index) => (index === first ? { x: 50, y: 30 } : { x: 0, y: 0 }));
+  }
+  // The layout reads statement lists only; the first block of each thread is copied to take the position.
+  const shape = (block: any): any => ({
+    x: 0, y: 0,
+    statements: (Array.isArray(block?.statements) ? block.statements : []).map((list: any) => (Array.isArray(list) ? list.map(shape) : list)),
+  });
+  const copies = owner.threads.map(thread => (thread.source as unknown[]).map(shape));
+  layoutThreads(copies as never);
+  return copies.map(thread => (thread[0] ? { x: thread[0].x, y: thread[0].y } : undefined));
+}
+
+// Write blocks whose own fields the normal syntax cannot express in the general form, and the positions
+// the compiler would not choose, from the start; finding them out costs a compile each.
+export function seedMarks(original: RawEntity, state: PassState): void {
+  const owners = (state.original ??= exactCode(original, { read: owner => state.reader.read(owner) }));
+  const pending: ExactNode[] = [];
+  for (const owner of owners) {
+    const auto = autoPositions(owner);
+    owner.threads.forEach((thread, index) => {
+      pending.push(...thread.blocks);
+      const place = auto[index];
+      if (place && typeof thread.x === 'number' && typeof thread.y === 'number' && (thread.x !== place.x || thread.y !== place.y)) {
+        state.threadPositions.set(thread.source, { x: thread.x, y: thread.y });
+      }
+    });
+  }
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (needsGeneralForm(node)) state.rawBlocks.add(node.src);
+    for (const param of node.params) if (typeof param !== 'string') pending.push(param);
+    if (node.backup) for (const param of node.backup) if (typeof param !== 'string') pending.push(param);
+    for (const list of node.statements) if (list) pending.push(...list);
+  }
 }

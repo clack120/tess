@@ -373,15 +373,15 @@ test('다른 함수의 매개변수를 가리키는 블록은 이름이 아니�
   );
 });
 
-test('모양/소리 값에 진짜 엔트리 id 를 그대로 박아 넣은 트릭은 이름으로 되돌린다', () => {
+test('모양/소리 값에 진짜 엔트리 id 를 그대로 박아 넣은 text 블록은 글자 그대로 둔다', () => {
+  // A text block that happens to hold a resource id is not a picker block; turning it into a name would
+  // compile to get_pictures/get_sounds, so the round trip would no longer be exact.
   const result = decompileProject(trickProject(), []);
   const fragment = utf8(result.files.find((a) => a.path === 'objects/주인공.etp')!.data);
 
-  assert.match(fragment, /^ {2}play sound "효과음"$/m);
-  assert.match(fragment, /^ {2}costume = "점프"$/m);
+  assert.match(fragment, /^ {2}play sound "xk9q"$/m);
+  assert.match(fragment, /^ {2}costume = "0cdd"$/m);
   assert.match(fragment, /^ {2}costume = 2$/m);
-  assert.doesNotMatch(fragment, /xk9q/);
-  assert.doesNotMatch(fragment, /0cdd/);
 });
 
 test('되돌린 트릭 코드도 다시 정상적으로 컴파일된다', () => {
@@ -516,9 +516,10 @@ end`;
 });
 
 // Exercise both literal IDs and dropdown IDs inside functions.
-const SHAPE_VALUES = [
-  ['손으로 박아 넣은 id', (value: any) => ({ type: 'text', params: [value] })],
-  ['드롭다운으로 고른 모양', (value: any) => ({ type: 'get_pictures', params: [value] })],
+const SHAPE_VALUES: Array<[string, (value: any) => any, boolean]> = [
+  // The third field says whether the decompiler can write the shape by name; a hand-typed id stays a literal.
+  ['손으로 박아 넣은 id', (value: any) => ({ type: 'text', params: [value] }), false],
+  ['드롭다운으로 고른 모양', (value: any) => ({ type: 'get_pictures', params: [value] }), true],
 ];
 
 // A shared function also references the second object's costume.
@@ -597,8 +598,8 @@ function recompileResult(result: any, prefix: any) {
   return compileProject(fs.readFileSync(mainFile, 'utf-8'), { path: mainFile, assetDirs: [dir] });
 }
 
-for (const [label, shapeValue] of SHAPE_VALUES) {
-  test(`한 오브젝트만 건드리는 함수(${label})는 그 오브젝트 조각 파일로 옮기고 이름을 쓴다`, () => {
+for (const [label, shapeValue, byName] of SHAPE_VALUES) {
+  test(`한 오브젝트만 건드리는 함수(${label})는 그 오브젝트 조각 파일로 옮긴다`, () => {
     const result = decompileProject(hardcodedFunctionProject(shapeValue), []);
     assert.deepEqual(result.warnings, []);
 
@@ -606,13 +607,17 @@ for (const [label, shapeValue] of SHAPE_VALUES) {
 
     const fragment = utf8(result.files.find((a) => a.path === 'objects/주인공.etp')!.data);
     assert.match(fragment, /^function 점프하기\(\):$/m);
-    assert.match(fragment, /^ {2}costume = "점프"$/m);
-    assert.doesNotMatch(fragment, /qio1/);
+    if (byName) {
+      assert.match(fragment, /^ {2}costume = "점프"$/m);
+      assert.doesNotMatch(fragment, /qio1/);
+    } else {
+      assert.match(fragment, /^ {2}costume = "qio1"$/m);
+    }
 
     assert.ok(fragment.indexOf('when start do') < fragment.indexOf('function 점프하기'));
   });
 
-  test(`옮긴 함수(${label})를 다시 컴파일하면 원래 모양을 그대로 가리킨다`, () => {
+  test(`옮긴 함수(${label})를 다시 컴파일하면 원래 블록과 같은 값이 나온다`, () => {
     const result = decompileProject(hardcodedFunctionProject(shapeValue), []);
     const recompiled = recompileResult(result, 'entropy-decompile-owned-');
     assert.deepEqual(recompiled.errors, [], recompiled.errors.map((e) => e.message).join('\n'));
@@ -621,8 +626,8 @@ for (const [label, shapeValue] of SHAPE_VALUES) {
     const jump = hero!.sprite.pictures.find((p) => p.name === '점프');
     const block = JSON.parse(recompiled.project!.functions[0].content)[0][0].statements[0][0];
     assert.equal(block.type, 'change_to_some_shape');
-    assert.equal(block.params[0].type, 'get_pictures');
-    assert.equal(block.params[0].params[0], jump!.id);
+    assert.equal(block.params[0].type, byName ? 'get_pictures' : 'text');
+    assert.equal(block.params[0].params[0], byName ? jump!.id : 'qio1');
   });
 
   test(`두 오브젝트를 건드리는 함수(${label})는 전역에 남고 force id 를 쓴다`, () => {
@@ -1553,8 +1558,9 @@ test('함수 정의 앞에 주석 블록이 놓여 있어도 정의를 찾아낸
   ]);
   const result = decompileProject(project, [], { inline: true });
 
-  // The comment stack above the definition is kept as a thread of its own.
-  assert.match(result.source, /^function 계산\(a\):\n {2}var 누적 = 0\n {2}누적 = 3\n {2}@thread \{\n {4}@entry\.comment\(\) @meta '\{"value":"메모"\}'\n {2}\}\nend$/m);
+  // The comment stack above the definition is kept as a thread of its own, and @create records that the
+  // definition was the second stack.
+  assert.match(result.source, /^function 계산\(a\) @create '\{.*"threadIndex":1\}':\n {2}var 누적 = 0\n {2}누적 = 3\n {2}@thread \{\n {4}@entry\.comment\(\) @meta '\{"value":"메모"\}'\n {2}\}\nend$/m);
 });
 
 // Preserve display names with as because Entry resolves resource names at runtime.
