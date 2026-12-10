@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decompileProject, restoreTableRows } from '@entropy/decompiler';
+import { decompileProject as decompileVerified, restoreTableRows } from '@entropy/decompiler';
+import type { DecompileOptions } from '@entropy/decompiler';
 import { compileProject } from '@entropy/compiler';
 import type { RawEntity } from '@entropy/decompiler';
 import { safeIdentifier } from '../packages/decompiler/src/ident.ts';
+
+// These tests check how single blocks map to Entropy syntax, so they skip the exact round-trip verification.
+// The exact general form is covered in raw-blocks.test.ts.
+const decompileProject = (project: RawEntity, assets: Parameters<typeof decompileVerified>[1], options: DecompileOptions = {}) =>
+  decompileVerified(project, assets, { exact: false, ...options });
 
 const utf8 = (data: Uint8Array) => new TextDecoder('utf-8').decode(data);
 
@@ -1001,15 +1007,14 @@ function numberShapeProject() {
   };
 }
 
-test('판단값 · 계산식 · 함수 인수 · 순번 안의 숫자는 숫자로 되돌아온다', () => {
+test('text 블록은 글자로, number 블록은 숫자로 되돌아온다', () => {
   const result = decompileProject(numberShapeProject(), []);
   const fragment = utf8(result.files.find((a) => a.path === 'objects/주인공.etp')!.data);
 
-  assert.match(fragment, /^ {2}if \(단계 == 14\):$/m);
-  assert.match(fragment, /^ {2}단계 = \(3 \* \(2 \+ 5\)\)$/m);
-  assert.match(fragment, /^ {2}더하기\(7\)$/m);
-  assert.match(fragment, /^ {2}remove 기록\[3\]$/m);
-  assert.doesNotMatch(fragment, /"14"|"2"|"7"/);
+  assert.match(fragment, /^ {2}if \(단계 == "14"\):$/m);
+  assert.match(fragment, /^ {2}단계 = \("3" \* \("2" \+ 5\)\)$/m);
+  assert.match(fragment, /^ {2}더하기\("7"\)$/m);
+  assert.match(fragment, /^ {2}remove 기록\["3"\]$/m);
 
   assert.match(fragment, /^ {2}say "007"$/m);
 });
@@ -1065,7 +1070,7 @@ test('지수 표기 값은 글자 그대로 두고 되돌린 소스는 다시 �
   const result = decompileProject(exponentProject(0) as unknown as RawEntity, []);
   const fragment = utf8(result.files.find((a) => a.path === 'objects/주인공.etp')!.data);
 
-  assert.match(fragment, /^ {2}값 = \("1\.6059043836821613e-10" \* 2\)$/m);
+  assert.match(fragment, /^ {2}값 = \("1\.6059043836821613e-10" \* "2"\)$/m);
 
   const recompiled = recompileResult(result, 'entropy-decompile-exponent-');
   assert.deepEqual(recompiled.errors, [], recompiled.errors.map((e: any) => e.message).join('\n'));
@@ -1548,7 +1553,8 @@ test('함수 정의 앞에 주석 블록이 놓여 있어도 정의를 찾아낸
   ]);
   const result = decompileProject(project, [], { inline: true });
 
-  assert.match(result.source, /^function 계산\(a\):\n {2}var 누적 = 0\n {2}누적 = 3\nend$/m);
+  // The comment stack above the definition is kept as a thread of its own.
+  assert.match(result.source, /^function 계산\(a\):\n {2}var 누적 = 0\n {2}누적 = 3\n {2}@thread \{\n {4}@entry\.comment\(\) @meta '\{"value":"메모"\}'\n {2}\}\nend$/m);
 });
 
 // Preserve display names with as because Entry resolves resource names at runtime.
@@ -1687,7 +1693,7 @@ end`;
 
   const back = decompileProject(compiled.project!, []);
   assert.deepEqual(back.warnings, []);
-  assert.match(utf8(back.files.find((file) => file.path === "table.etp")!.data), /^table 점수표:\n {2}columns "이름", "점수"\n {2}row "철수", "10"\nend$/m);
+  assert.match(utf8(back.files.find((file) => file.path === "table.etp")!.data), /^table 점수표:\n {2}columns "이름", "점수"\n {2}row "철수", 10\nend$/m);
   const fragment = utf8(back.files.find((a) => a.path === 'objects/o.etp')!.data);
   assert.equal(
     fragment.trim(),
@@ -1715,7 +1721,8 @@ test('표의 줄이 {key, value} 로 담겨 와도 되돌린다', () => {
   );
   const again = compileProject(back.source, { path: 'main.etp' });
   assert.deepEqual(again.errors, [], again.errors.map((e) => e.message).join('\n'));
-  assert.deepEqual(again.project!.tables[0].data, [['철수', '10'], ['영희', '20']]);
+  // A number written without quotes stays a number in the cell.
+  assert.deepEqual(again.project!.tables[0].data, [['철수', 10], ['영희', 20]]);
 });
 
 // Parenthesize variables named row or column to avoid table-operation parsing.
@@ -1955,7 +1962,7 @@ test('표는 origin 에만 자료가 있어도 줄을 그대로 옮긴다', () =
   assert.match(back.source, /table 표:\n {2}columns "A", "B"\n {2}row 0, 1\n {2}row 2, 3\nend/);
   const again = compileProject(back.source, { path: 'main.etp' });
   assert.deepEqual(again.errors, [], again.errors.map((e) => e.message).join('\n'));
-  assert.deepEqual(again.project!.tables[0].data, [['0', '1'], ['2', '3']]);
+  assert.deepEqual(again.project!.tables[0].data, [[0, 1], [2, 3]]);
 });
 
 test('변수 상자 자리는 기본으로 보존하고 positions: false로 생략한다', () => {
@@ -2050,7 +2057,7 @@ test('테이블 선언은 엔트리 project.tables 항목이 된다', () => {
   const [table] = project!.tables;
   assert.equal(table.name, '점수 표');
   assert.deepEqual(table.fields, ['이름', '점수']);
-  assert.deepEqual(table.data, [['철수', '10'], ['영희', '20']]);
+  assert.deepEqual(table.data, [['철수', 10], ['영희', 20]]);
 });
 
 test('테이블 줄의 칸 수가 열 개수와 다르면 에러다', () => {
@@ -2648,13 +2655,9 @@ test("값 자리에 끼워 둔 문장은 바깥 블록을 못 옮겨도 살아�
   const result = decompileProject(parkedStatementProject(), []);
   const fragment = utf8(result.files.find((a) => a.path === "objects/주인공.etp")!.data);
 
-  assert.match(fragment, /in 기록 add 1/);
-  // Unsupported parent hardware blocks remain notes with warnings.
-  assert.match(fragment, /whalesbot_eagle_1001_rise/);
-  assert.ok(
-    result.warnings.some((warning) => warning.includes("whalesbot_eagle_1001_rise")),
-    result.warnings.join("\n"),
-  );
+  // A statement parked in a value slot keeps its place in the general block form.
+  assert.match(fragment, /@entry\.whalesbot_eagle_1001_rise\(@entry\.function_field_string\(@entry\.add_value_to_list\(1, '기록', @null\), @null\)\)/);
+  assert.deepEqual(result.warnings, []);
 });
 
 function unattachedProject(): RawEntity {
@@ -2687,17 +2690,16 @@ function unattachedProject(): RawEntity {
   } as RawEntity;
 }
 
-test('연결되지 않은 블록은 주석으로 남기고 구조 손실을 알린다', () => {
+test('연결되지 않은 블록은 @thread 로 그대로 남긴다', () => {
   const result = decompileProject(unattachedProject(), []);
   const fragment = utf8(result.files.find((a) => a.path === 'objects/주인공.etp')!.data);
 
-  assert.match(fragment, /^# forward 10$/m);
-  assert.equal(result.diagnostics[0]!.code, 'D1003');
-  assert.equal(result.diagnostics[0]!.path, 'objects[0].script[1][0]');
+  assert.match(fragment, /^@thread \{\n {2}forward 10\n\}$/m);
+  assert.deepEqual(result.diagnostics, []);
   assert.deepEqual(result.notices, []);
 });
 
-test('워크스페이스에 떨어진 값 블록도 구조 손실을 알린다', () => {
+test('워크스페이스에 떨어진 값 블록도 @thread 로 그대로 남긴다', () => {
   const project = unattachedProject();
   const object = (project as any).objects[0];
   object.script = JSON.stringify([
@@ -2707,11 +2709,11 @@ test('워크스페이스에 떨어진 값 블록도 구조 손실을 알린다',
   ]);
 
   const result = decompileProject(project, [], { inline: true });
-  assert.equal(result.diagnostics[0]!.code, 'D1003');
-  assert.deepEqual(result.notices, []);
+  assert.deepEqual(result.diagnostics, []);
+  assert.match(result.source, /^ {4}@thread \{\n {6}@entry\.calc_rand\(@null, 1, @null, 10, @null\)\n {4}\}$/m);
 });
 
-test('연결된 코드의 못 옮기는 블록은 그대로 알린다', () => {
+test('연결된 코드의 모르는 블록은 일반 형태로 그대로 둔다', () => {
   const project = unattachedProject();
   const object = (project as any).objects[0];
   object.script = JSON.stringify([[
@@ -2720,7 +2722,8 @@ test('연결된 코드의 못 옮기는 블록은 그대로 알린다', () => {
   ]]);
 
   const result = decompileProject(project, [], { inline: true });
-  assert.match(result.warnings[0]!, /'아직_없는_블록' 은\(는\) 아직 옮길 수 없습니다/);
+  assert.deepEqual(result.warnings, []);
+  assert.match(result.source, /^ {6}@entry\.아직_없는_블록\(\)$/m);
 });
 
 function loneCommentProject(): RawEntity {
@@ -2739,14 +2742,12 @@ const COMMENT_BLOCK = {
   isOpened: true, deletable: 1, type: 'comment',
 };
 
-test('떠 있는 메모(comment)는 블록이 아니라 주석으로 되돌린다', () => {
+test('떠 있는 메모(comment)는 모양과 함께 @thread 로 되돌린다', () => {
   const result = decompileProject(loneCommentProject(), []);
   const fragment = utf8(result.files.find((a) => a.path === 'objects/주인공.etp')!.data);
 
-  assert.match(fragment, /^# 메모 첫 줄$/m);
-  assert.match(fragment, /^# 메모 둘째 줄$/m);
-  assert.doesNotMatch(fragment, /지원하지 않는 블록/);
-  assert.doesNotMatch(fragment, /^#\s*$/m);
+  assert.match(fragment, /^ {2}@entry\.comment\(\) @meta '.*"value":"메모 첫 줄\\\\n메모 둘째 줄".*'$/m);
+  assert.match(fragment, /"value":"   "/);
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(result.notices, []);
 });
@@ -2869,8 +2870,8 @@ test('함수 정의 다음에 이어 붙은 본문도 되돌린다 (playentry �
   assert.match(decompileProject(nested, [], { inline: true }).source, /^function 짓기\(\):\n {2}forward 10\nend$/m);
 });
 
-// Sound probes read as loaded because entropy preloads every sound before starting.
-test('값 자리에 놓인 소리 블록은 1 로 되돌린다', () => {
+// A sound block in a value slot is kept as it is.
+test('값 자리에 놓인 소리 블록은 일반 형태로 그대로 둔다', () => {
   const project = minimalProject(1);
   const probe = {
     type: 'set_variable',
@@ -2895,7 +2896,7 @@ test('값 자리에 놓인 소리 블록은 1 로 되돌린다', () => {
   } as never;
 
   const result = decompileProject(project, [], { inline: true });
-  assert.match(result.source, /로딩됨 = 1/, '자리표시자가 아니라 1 이 들어갑니다');
+  assert.match(result.source, /로딩됨 = @entry\.sound_something_second_with_block\(/, '자리표시자가 아니라 원래 블록이 들어갑니다');
   assert.equal(
     result.warnings.some((warning) => warning.includes('sound_something_second_with_block')),
     false,

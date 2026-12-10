@@ -127,21 +127,39 @@ test('.ent check 는 손상된 묶음과 잘못된 왕복 횟수를 친절하게
   assert.match(rounds.output, /1부터 10 사이의 정수/);
 });
 
-test('.ent check 는 지원하지 못한 블록을 버린 왕복을 OK로 보고하지 않는다', (t) => {
+test('.ent check 는 모르는 블록도 일반 형태로 그대로 왕복해 OK로 보고한다', (t) => {
   const dir = project(t, {});
   const compiled = compileProject('object "o":\n  when start do\n    say 1\n  end\nend');
   const work = structuredClone(compiled.project!);
   const script = JSON.parse(work.objects[0]!.script);
   script[0].push({ id: 'future-block', type: 'entry_future_block', x: 0, y: 0, params: [], statements: [] });
+  script[0].push({ id: 'misplaced', type: 'repeat_basic', x: 0, y: 0, params: [null, null], statements: [[]] });
   work.objects[0]!.script = JSON.stringify(script);
   const bundle = makeTar([{ name: 'temp/project.json', data: Buffer.from(JSON.stringify(work)) }]);
   const file = path.join(dir, 'future.ent');
   fs.writeFileSync(file, bundle);
 
+  const result = cli('check', file, '--rounds', '2');
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /되돌리기 경고\s+0개/);
+  assert.match(result.output, /\bOK\b/);
+});
+
+test('.ent check 는 다시 만들 수 없는 작품을 OK로 보고하지 않는다', (t) => {
+  const dir = project(t, {});
+  const compiled = compileProject('object "o":\n  when start do\n    say 1\n  end\nend');
+  const work = structuredClone(compiled.project!);
+  // Entry cuts lists at 5000 items when it loads them, so the compiler refuses longer ones.
+  work.variables.push({
+    id: 'big1', name: 'big', variableType: 'list', value: 0, object: null, visible: false, x: 0, y: 0,
+    width: 100, height: 120, isCloud: false, isRealTime: false, cloudDate: false,
+    array: Array.from({ length: 5001 }, (_, i) => ({ data: String(i) })),
+  } as never);
+  const file = path.join(dir, 'long.ent');
+  fs.writeFileSync(file, makeTar([{ name: 'temp/project.json', data: Buffer.from(JSON.stringify(work)) }]));
+
   const result = cli('check', file, '--rounds', '1');
   assert.equal(result.code, 1, result.output);
-  assert.match(result.output, /되돌리기 경고\s+1개/);
-  assert.match(result.output, /경고 또는 원본과의 차이가 있어 확인이 필요함/);
   assert.doesNotMatch(result.output, /\bOK\b/);
 });
 

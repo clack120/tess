@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compileProject } from '@entropy/compiler';
-import { decompileProject } from '@entropy/decompiler';
+import { decompileProject as decompileVerified } from '@entropy/decompiler';
 import { Vm } from '@entropy/vm';
 import { Codegen } from '../packages/vm/src/compile/codegen.ts';
 import type { RawEntity } from '@entropy/decompiler';
+
+// These tests check how old blocks map to current syntax, so they skip the exact round-trip verification.
+const decompileProject = (project: RawEntity, assets: Parameters<typeof decompileVerified>[1], options: Parameters<typeof decompileVerified>[2] = {}) =>
+  decompileVerified(project, assets, { exact: false, ...options });
 
 const number = (value: string) => ({ type: 'number', params: [value] });
 

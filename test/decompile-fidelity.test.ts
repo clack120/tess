@@ -419,17 +419,16 @@ end`);
   }
 });
 
-test('decompiler diagnostics identify the exact original block and explain lost behavior', () => {
+test('blocks the normal syntax cannot express are written in the general form without losing them', () => {
   const project = compile('object "o":\n when start do\n say 1\n end\nend');
   const script = JSON.parse(project.objects[0]!.script);
   script[0][1].params[0] = { id: 'original-value', type: 'future_reporter', params: [] };
   project.objects[0]!.script = JSON.stringify(script);
   const result = decompileProject(project, [], { inline: true });
-  const diagnostic = result.diagnostics.find(item => item.code === 'D1001')!;
-  assert.equal(diagnostic.path, 'objects[0].script[0][1].params[0]');
-  assert.equal(diagnostic.blockId, 'original-value');
-  assert.match(diagnostic.help!, /대체/);
-  assert.match(result.warnings[0]!, /original-value/);
+  assert.deepEqual(result.diagnostics, []);
+  assert.match(result.source, /^ {6}say @entry\.future_reporter\(\)$/m);
+  const rebuilt = compile(result.source);
+  assert.equal(JSON.parse(rebuilt.objects[0]!.script)[0][1].params[0].type, 'future_reporter');
 });
 
 test('unknown dropdown values cannot resolve through Object.prototype', () => {

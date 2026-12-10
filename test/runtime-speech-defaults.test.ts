@@ -38,6 +38,7 @@ test('empty speech recognition language defaults survive source round trips', ()
     block('two', 'timed_speech_to_text_convert', [5, null])]);
   const rebuilt = roundtrip(project);
   const script = JSON.parse(rebuilt.objects[0]!.script);
-  assert.equal(script[0][1].params[0], 'Kor');
-  assert.equal(script[0][2].params[1], 'Kor');
+  // The empty slots come back as saved; the player reads an empty language as Korean.
+  assert.equal(script[0][1].params[0], null);
+  assert.equal(script[0][2].params[1], null);
 });

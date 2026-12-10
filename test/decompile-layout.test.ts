@@ -115,12 +115,14 @@ test('resource IDs shared by objects keep each object’s resource names and dim
   first.script = JSON.stringify([[hat, change]]);
   second.script = JSON.stringify([[hat, change]]);
   const result = decompileProject(project, entries, { sizes: true });
+
   const again = compileOutput(result).project;
   assert.equal(again.objects[0]!.sprite.pictures[0]!.name, picture.name);
   assert.equal(again.objects[1]!.sprite.pictures[0]!.name, '다른 그림');
   assert.deepEqual(again.objects[1]!.sprite.pictures[0]!.dimension, { width: 31, height: 47 });
   const blocks = JSON.parse(again.objects[1]!.script);
-  assert.equal(blocks[0][1].params[0].params[0], again.objects[1]!.sprite.pictures[0]!.id);
+  // The original stored the bare picture ID, so the rebuilt block does too, pointing at the new ID.
+  assert.equal(blocks[0][1].params[0], again.objects[1]!.sprite.pictures[0]!.id);
 });
 
 test('the split project reaches stable source and file paths over three round trips', () => {

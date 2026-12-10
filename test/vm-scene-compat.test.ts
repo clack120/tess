@@ -115,7 +115,8 @@ end`);
   script[0].splice(1, 0, { id: 'jump', type: 'start_scene', params: ['deleted-scene', null], statements: [] });
   work.objects[0]!.script = JSON.stringify(script);
   const decompiled = decompileProject(work as never, [], { inline: true });
-  assert.match(decompiled.source, /작품에 없는 장면입니다/);
+  // The jump to a scene that does not exist is kept as the stored block, pointing at the missing ID.
+  assert.match(decompiled.source, /@entry\.start_scene\('=deleted-scene', @null\)/);
   const rebuilt = compileProject(decompiled.source);
   assert.deepEqual(rebuilt.errors, []);
   for (const item of [work, rebuilt.project!]) {

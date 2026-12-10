@@ -352,7 +352,7 @@ test('작품의 글자가 되돌린 소스의 문법을 바꾸지 못한다', as
   const text = utf8(fragment.data);
 
   // Any injection marker left outside strings and comments became executable syntax.
-  const bare = text.replace(/^\s*#.*$/gm, '').replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const bare = text.replace(/^\s*#.*$/gm, '').replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/'(?:\\.|[^'\\])*'/g, "''");
   assert.doesNotMatch(bare, /INJECTED/, `문장으로 새어 나왔습니다:\n${text}`);
   assert.ok(
     parse(text, { startRule: 'ObjectFragment', validate: false }).ok,

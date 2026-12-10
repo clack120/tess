@@ -25,11 +25,11 @@ test('unsupported vision event hats are reported individually and supported star
   assert.equal(vm.targets[0]!.entity.x, 5);
 });
 
-test('decompilation warns when vision event stacks cannot be reconstructed', () => {
+test('vision event stacks the decompiler cannot name are kept in the general form', () => {
   const result = decompileProject(project() as never, [], { inline: true });
-  const diagnostics = result.diagnostics.filter(item => item.code === 'D1003');
+  assert.deepEqual(result.diagnostics, []);
   for (const type of ['when_hand_detection', 'when_pose_landmarker', 'when_face_landmarker', 'when_object_detector']) {
-    assert.ok(diagnostics.some(item => item.message.includes(type)), type);
+    assert.match(result.source, new RegExp(`@entry\\.${type}\\(\\)`), type);
   }
 });
 
@@ -45,7 +45,7 @@ test('event values match raw string parameters like Entry, including nonstandard
   assert.deepEqual(vm.variables.filter(v => ['string', 'number', 'other'].includes(v.name)).map(v => v.value), [1, 0, 1]);
 });
 
-test('decompilation warns instead of changing nonstandard raw key event filters', () => {
+test('nonstandard raw key event filters are kept in the general form', () => {
   const work = project();
   work.objects[0]!.script = JSON.stringify([
     [b('when_some_key_pressed', [null, '65']), b('move_x', [1])],
@@ -53,7 +53,8 @@ test('decompilation warns instead of changing nonstandard raw key event filters'
     [b('when_some_key_pressed', ['65', '66']), b('move_x', [3])],
   ]);
   const result = decompileProject(work as never, [], { inline: true });
-  assert.equal(result.diagnostics.filter(item => item.code === 'D1003').length, 2);
+  assert.deepEqual(result.diagnostics, []);
   assert.match(result.source, /when key "a"/i);
-  assert.equal((result.source.match(/Detached or unsupported stack/g) ?? []).length, 2);
+  // The two filters that are not a plain key name stay as stored, not turned into a different key.
+  assert.equal((result.source.match(/@entry\.when_some_key_pressed\(/g) ?? []).length, 2);
 });

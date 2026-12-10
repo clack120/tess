@@ -9,7 +9,7 @@ test('a local-variable write in a value slot executes and survives source roundt
   const first = compileProject(source);
   assert.deepEqual(first.errors, []);
   const decompiled = decompileProject(first.project as never, [], { inline: true });
-  assert.match(decompiled.source, /set_local_value\(n, 5\)/);
+  assert.match(decompiled.source, /set_local_value\(n, "5"\)/);
   assert.ok(!decompiled.diagnostics.some(d => d.blockType === 'set_func_variable'));
   const rebuilt = compileProject(decompiled.source);
   assert.deepEqual(rebuilt.errors, []);
