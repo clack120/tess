@@ -1421,6 +1421,17 @@ test('SVG 모양은 기본적으로 엔트리가 함께 저장한 PNG 로 가져
   assert.match(fragment, /default costume 배경 "assets\/image\/주인공_배경\.png"/);
 });
 
+test('PNG 파일에 SVG 타입이 지정돼도 파일 확장자를 보존한다', () => {
+  const project = svgPictureProject();
+  project.objects[0].sprite.pictures[0].fileurl = 'temp/aa/aa/image/aaaa.png';
+  const result = decompileProject(project, [
+    { name: 'temp/aa/aa/image/aaaa.png', data: Buffer.from('saved raster') },
+  ]);
+  assert.deepEqual(result.assets.map(asset => asset.path), ['assets/image/주인공_배경.png']);
+  const fragment = utf8(result.files.find(file => file.path === 'objects/주인공.etp')!.data);
+  assert.match(fragment, /default costume 배경 "assets\/image\/주인공_배경\.png".*type "svg"/);
+});
+
 test('--keep-svg 를 주면 SVG 를 그대로 가져온다', () => {
   const result = decompileProject(svgPictureProject(), svgEntries(true), { keepSvg: true });
 

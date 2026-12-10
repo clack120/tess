@@ -845,7 +845,7 @@ function buildContext(
         vectorIsBetter(entriesByPath.get(pic.fileurl ?? ''), pic.dimension));
     const useRaster = png !== null && !vector;
     // The compiler files .jpeg pictures as imageType jpg, so the text names them .jpg from the start.
-    const savedExt = safeExt(pic.imageType || extnameOf(pic.fileurl || '').slice(1), '.png');
+    const savedExt = safeExt(extnameOf(pic.fileurl || '').slice(1) || pic.imageType, '.png');
     const ext = useRaster ? '.png' : savedExt === '.jpeg' ? '.jpg' : savedExt;
     info.relativePath = registerAsset(info, 'image', ext, useRaster ? png : pic.fileurl);
     // Keep only SVG when explicitly requested; otherwise include its raster copy too.
