@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "test:bun": "bun test --timeout 60000 ./test",
+    "test:bun": "bun test --isolate --timeout 10000 ./test",
     "test:deno": "deno test -A --no-check test/",
     "typecheck": "bunx tsc --noEmit -p tsconfig.json && bunx tsc --noEmit -p packages/player/tsconfig.browser.json && bunx tsc --noEmit -p packages/vm/tsconfig.browser.json && bunx tsc --noEmit -p packages/extension/tsconfig.browser.json",
     "entropy": "bun packages/cli/index.ts",
