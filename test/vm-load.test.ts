@@ -236,12 +236,12 @@ test('the run server refreshes a cached module after a same-size edit and deleti
     fs.writeFileSync(moduleFile, 'export const value: number = 1;');
     const url = new URL(`vm/${path.basename(dir)}/module.ts`, server.url);
     const first = await (await fetch(url)).text();
-    assert.match(first, /value = 1/);
+    assert.match(first, /value\s*=\s*1/);
     assert.equal(await (await fetch(url)).text(), first);
     const mtime = fs.statSync(moduleFile).mtime;
     fs.writeFileSync(moduleFile, 'export const value: number = 2;');
     fs.utimesSync(moduleFile, mtime, mtime);
-    assert.match(await (await fetch(url)).text(), /value = 2/);
+    assert.match(await (await fetch(url)).text(), /value\s*=\s*2/);
     fs.unlinkSync(moduleFile);
     assert.equal((await fetch(url)).status, 404);
   } finally { await server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
