@@ -89,6 +89,15 @@ for (const [name, threads] of shapes) {
   });
 }
 
+test('verification preserves a predicted raw number inside readable statements', () => {
+  const project = projectOf([[hat(), block('repeat_basic', [num(10), null], [[block('move_direction', [num(10), null])]])]]);
+  const predicted = rebuilt(project, 'predict');
+  const verified = rebuilt(project, 'verify');
+  assert.deepEqual(compareCode(project, predicted.project, { positions: true }).differences, []);
+  assert.deepEqual(compareCode(project, verified.project, { positions: true }).differences, []);
+  assert.equal(predicted.source, verified.source);
+});
+
 test('the rules write the readable form where it comes back unchanged', () => {
   const project = projectOf([[hat(), block('move_direction', [num('10'), null]), block('wait_second', [num('1'), null])]]);
   const { source } = rebuilt(project, 'predict');

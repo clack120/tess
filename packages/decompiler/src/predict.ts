@@ -227,8 +227,9 @@ export function predictHeader(create: RawBlock, fn: FunctionInfo): boolean {
       if (node.type !== (want.boolean ? 'function_field_boolean' : 'function_field_string') || !isBlock(inner)) return true;
       const prefix = want.boolean ? 'booleanParam_' : 'stringParam_';
       const count = want.boolean ? 1 : 0;
-      if (!String(inner.type).startsWith(prefix) || !Array.isArray(inner.params) || inner.params.length !== count
-          || (want.boolean && inner.params[0] !== null)) return true;
+      const params = Array.isArray(inner.params) ? inner.params : [];
+      if (!String(inner.type).startsWith(prefix) || params.length !== count
+          || (want.boolean && params[0] !== null)) return true;
     }
     node = node.params[1];
   }

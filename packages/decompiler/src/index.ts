@@ -2,7 +2,7 @@ import { ProjectReader } from './reader.ts';
 import { metaString, positionLine, threadLines } from './raw.ts';
 import { normalizeCreate } from './exact.ts';
 import { predictRaw } from './predict.ts';
-import { compileResult, describeRemaining, locateDifferences, seedMarks, seedPrediction } from './check.ts';
+import { compileResult, describeRemaining, locateDifferences, seedPrediction } from './check.ts';
 import { createCompileCache } from '../../compiler/src/index.ts';
 import { imageSize } from '../../compiler/src/assets.ts';
 import { append, safeIdentifier, entropyString, entropyNumber, entropyLiteral, displayNamePart, resourceInfo } from './ident.ts';
@@ -176,9 +176,13 @@ function decompileExact(project: RawEntity, entries: TarEntry[], options: Decomp
   const debug = typeof process !== 'undefined' && process.env?.ENTROPY_DEBUG_EXACT;
   let t0 = clock();
   const mode = options.exact === false ? 'none' : options.exact === 'predict' || options.exact === undefined ? 'predict' : 'verify';
-  if (mode === 'verify') seedMarks(project, state);
-  if (mode === 'predict') seedPrediction(project, state);
-  if (mode === 'predict') indexParents(project, state);
+  // Verification starts with the predicted text as well, then independently compiles
+  // and compares it. This avoids making readable parents raw just because an initial
+  // unpredicted child was lossy, while retaining the correction loop as a safety net.
+  if (mode !== 'none') {
+    seedPrediction(project, state);
+    indexParents(project, state);
+  }
   let result = run();
   if (debug) console.error(`first decompile ${(clock() - t0).toFixed(0)} ms`);
   if (mode !== 'verify') return result;
