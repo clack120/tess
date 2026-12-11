@@ -1,7 +1,7 @@
 import { compileProject } from '../../compiler/src/index.ts';
 import type { CompileCache } from '../../compiler/src/types.ts';
 import type { CompilerHost } from '../../compiler/src/host.ts';
-import { exactCode } from './exact.ts';
+import { blockMeta, exactCode, normalizeCreate } from './exact.ts';
 import { layoutThreads } from '../../compiler/src/layout.ts';
 import type { ExactNode, ExactOwner, ExactThread } from './exact.ts';
 import type { DecompileResult, PassState, RawBlock, RawEntity } from './types.ts';
@@ -222,7 +222,7 @@ const DEFAULT_COMMENT: Record<string, unknown> = {
 
 // Fields only the general form can carry: any flag or unknown field, or a comment that is not the one the
 // compiler would make. Knowing this before the first compile saves the passes that would find it out.
-function needsGeneralForm(node: ExactNode): boolean {
+function needsGeneralForm(node: Pick<ExactNode, 'type' | 'meta'>): boolean {
   // The flags the compiler gives a block of this type; the others are the usual defaults, which `meta` leaves out.
   const header = HEADER_COPYABLE_FALSE.has(node.type);
   const created = node.type === 'function_create' || node.type === 'function_create_value';
@@ -248,7 +248,7 @@ function needsGeneralForm(node: ExactNode): boolean {
 
 // Where the compiler puts a script that has no `@at`: objects are laid out one below the other, and a
 // function's definition stack starts at 50,30 while its other stacks stay at 0,0.
-function autoPositions(owner: ExactOwner): Array<{ x: number; y: number } | undefined> {
+function autoPositions(owner: Pick<ExactOwner, 'kind' | 'threads'>): Array<{ x: number; y: number } | undefined> {
   if (owner.kind === 'function') {
     const first = owner.threads.findIndex(thread => String(thread.source[0]?.type).startsWith('function_create'));
     return owner.threads.map((_, index) => (index === first ? { x: 50, y: 30 } : { x: 0, y: 0 }));
@@ -261,6 +261,56 @@ function autoPositions(owner: ExactOwner): Array<{ x: number; y: number } | unde
   const copies = owner.threads.map(thread => (thread.source as unknown[]).map(shape));
   layoutThreads(copies as never);
   return copies.map(thread => (thread[0] ? { x: thread[0].x, y: thread[0].y } : undefined));
+}
+
+// Prediction only needs positions and block metadata, not canonical subtree digests.
+// Keep the full canonical tree lazy for the verification path.
+export function seedPrediction(original: RawEntity, state: PassState): void {
+  for (const kind of ['object', 'function'] as const) {
+    for (const entity of original[kind === 'object' ? 'objects' : 'functions'] ?? []) {
+      let sources: RawBlock[][];
+      try { sources = state.reader.read(entity); } catch { continue; }
+      const pending: RawBlock[] = [];
+      const paramTypes = new Map<string, string>();
+      if (kind === 'function') {
+        const create = sources.find(thread => thread[0]?.type?.startsWith('function_create'))?.[0];
+        let field = create?.params?.[0], count = 0;
+        const visited = new Set<unknown>();
+        while (field && typeof field === 'object' && !visited.has(field)) {
+          visited.add(field);
+          if (field.type === 'function_field_string' || field.type === 'function_field_boolean') {
+            const type = field.params?.[0]?.type;
+            if (type) paramTypes.set(type, `${field.type}:${count++}`);
+          }
+          field = field.params?.[1];
+        }
+      }
+      const threads = sources.map(source => ({ source })) as ExactThread[];
+      const auto = autoPositions({ kind, threads });
+      sources.forEach((thread, index) => {
+        const head = thread[0];
+        const place = auto[index];
+        if (place && typeof head?.x === 'number' && typeof head?.y === 'number' && (head.x !== place.x || head.y !== place.y)) {
+          state.threadPositions.set(thread, { x: head.x, y: head.y });
+        }
+        if (kind === 'function' && head && String(head.type).startsWith('function_create')) pending.push(normalizeCreate(head, thread));
+        else pending.push(...thread);
+      });
+      const seen = new Set<object>();
+      while (pending.length) {
+        const block = pending.pop()!;
+        if (!block || typeof block !== 'object' || Array.isArray(block) || seen.has(block)) continue;
+        seen.add(block);
+        const type = typeof block.type === 'string' ? block.type : '';
+        const canonicalType = type.startsWith('func_') ? `func:${type.slice(5)}` : (paramTypes.get(type) ?? type);
+        if (needsGeneralForm({ type: canonicalType, meta: blockMeta(block) })) state.rawBlocks.add(block);
+        for (const values of [block.params, block._backupParams]) {
+          if (Array.isArray(values)) for (const value of values) if (value && typeof value === 'object' && !Array.isArray(value)) pending.push(value as RawBlock);
+        }
+        if (Array.isArray(block.statements)) for (const list of block.statements) if (Array.isArray(list)) pending.push(...list);
+      }
+    }
+  }
 }
 
 // Write blocks whose own fields the normal syntax cannot express in the general form, and the positions

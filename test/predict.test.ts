@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { compileProject } from '@entropy/compiler';
 import { compareCode, compareEntryProjects, decompileProject } from '@entropy/decompiler';
 import type { RawEntity } from '@entropy/decompiler';
+import { seedMarks, seedPrediction } from '../packages/decompiler/src/check.ts';
+import { ProjectReader } from '../packages/decompiler/src/reader.ts';
+import type { PassState } from '../packages/decompiler/src/types.ts';
 
 // The default decompile decides the general form from the blocks alone; `exact: 'verify'` compiles again and
 // corrects it. Both must give a project whose code, data and layout equal the original.
@@ -49,6 +52,31 @@ const shapes: Array<[string, unknown[][]]> = [
   ['a note with spaces at its end', [[hat(), block('hide', [null], [], { comment: { value: 'note  ', width: 160, height: 160, readOnly: false, visible: true, display: true, movable: true, isOpened: true, deletable: 1, type: 'comment', x: 0, y: 0 } })]]],
   ['a forever loop written as while true', [[hat(), block('repeat_while_true', [block('True', [null]), 'while', null], [[block('wait_second', [num('1'), null])]])]]],
 ];
+
+test('the fast prediction seed marks the same blocks and positions as exact comparison', () => {
+  const project = projectOf(shapes.flatMap(([, threads]) => threads));
+  const reader = new ProjectReader(project);
+  const state = (): PassState => ({ reader, rawBlocks: new Set(), rawThreads: new Set(), threadPositions: new Map(), synthetic: new Map(), dropSynthetic: new Set(), rawEntities: new Set() });
+  const exact = state(), fast = state();
+  seedMarks(project, exact);
+  seedPrediction(project, fast);
+  assert.deepEqual(fast.rawBlocks, exact.rawBlocks);
+  assert.deepEqual(fast.threadPositions, exact.threadPositions);
+});
+
+test('fast seeding matches legacy function bodies and parameter type collisions', () => {
+  const argument = block('function_create', []);
+  const field = block('function_field_string', [argument, null], [], { copyable: false, assemble: false });
+  const create = block('function_create', [field], [], { copyable: false, deletable: false });
+  const project = projectOf([], { functions: [{ id: 'f1', content: JSON.stringify([[create, block('hide', [null])]]), localVariables: [] }] });
+  const reader = new ProjectReader(project);
+  const state = (): PassState => ({ reader, rawBlocks: new Set(), rawThreads: new Set(), threadPositions: new Map(), synthetic: new Map(), dropSynthetic: new Set(), rawEntities: new Set() });
+  const exact = state(), fast = state();
+  seedMarks(project, exact);
+  seedPrediction(project, fast);
+  assert.deepEqual(fast.rawBlocks, exact.rawBlocks);
+  assert.deepEqual(fast.threadPositions, exact.threadPositions);
+});
 
 for (const [name, threads] of shapes) {
   test(`the rules and the exact check both keep ${name}`, () => {

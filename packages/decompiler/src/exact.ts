@@ -62,6 +62,20 @@ function canonicalComment(comment: unknown): Record<string, unknown> | null {
   return Object.keys(out).length ? out : null;
 }
 
+// Shared by exact comparison and the fast first-pass marker.
+export function blockMeta(block: RawBlock): Record<string, unknown> | null {
+  const meta: Record<string, unknown> = {};
+  for (const key of Object.keys(block).sort()) {
+    if (SKIPPED.has(key)) continue;
+    if (Object.hasOwn(DEFAULTS, key) && block[key] === DEFAULTS[key]) continue;
+    meta[key] = block[key];
+  }
+  if (Array.isArray(block.extensions) && block.extensions.length) meta.extensions = block.extensions;
+  const comment = canonicalComment(block.comment);
+  if (comment) meta.comment = comment;
+  return Object.keys(meta).length ? meta : null;
+}
+
 function safe(value: unknown): string {
   return JSON.stringify(value) ?? 'undefined';
 }
@@ -113,16 +127,8 @@ function build(root: RawBlock, labelOf: (id: string) => string | undefined, para
     let canonicalType = type;
     if (type.startsWith('func_')) canonicalType = `func:${labelOf(type.slice(5)) ?? `?${type.slice(5)}`}`;
     else if (params.has(type)) canonicalType = params.get(type)!;
-    const meta: Record<string, unknown> = {};
-    for (const key of Object.keys(block).sort()) {
-      if (SKIPPED.has(key)) continue;
-      if (Object.hasOwn(DEFAULTS, key) && block[key] === DEFAULTS[key]) continue;
-      meta[key] = block[key];
-    }
-    if (Array.isArray(block.extensions) && block.extensions.length) meta.extensions = block.extensions;
-    const comment = canonicalComment(block.comment);
-    if (comment) meta.comment = comment;
-    const hasMeta = Object.keys(meta).length > 0;
+    const meta = blockMeta(block);
+    const hasMeta = meta !== null;
     const ownText = safe([canonicalType, outParams.map(item => typeof item === 'string' ? item : null),
       outBackup && outBackup.map(item => typeof item === 'string' ? item : null),
       outLists.map(list => list === null ? null : list.length), hasMeta ? meta : 0]);
