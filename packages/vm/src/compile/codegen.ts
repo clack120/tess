@@ -147,12 +147,6 @@ const UNPARKABLE = new Set([
   'read_text_wait_with_block', 'stop_repeat', 'continue_repeat', 'stop_object', 'restart_project', 'stop_run',
 ]);
 
-// The browser refuses to play a loaded sound for an endless time, which works use to see that it is loaded.
-function playsSound(param: unknown): boolean {
-  return isBlock(param) && (param.type === 'sound_something_second_with_block' || param.type === 'sound_from_to' ||
-    param.params.some(playsSound));
-}
-
 // Keep carriers with other effects because Entry evaluates all input slots.
 function inertValue(param: unknown): boolean {
   if (!isBlock(param)) return true;
@@ -218,6 +212,10 @@ export class Codegen {
   private readonly direct = new Map<number, number>();
   private readonly directSources = new Map<number, string>();
   private callees: Set<number> | null = null;
+  // Functions that always recurse without end, which works call to overflow the stack on purpose.
+  private readonly endless = new Set<string>();
+  // The script being compiled calls one: a block that fails right after is skipped, not fatal.
+  private guarded = false;
   private loopDepth = 0;
   // Loops that can skip yielding need a spin guard.
   private readonly spinning: boolean[] = [];
@@ -290,6 +288,7 @@ export class Codegen {
         // raw parameter, without converting numeric fields to strings.
         const filterValues = filterIndex === undefined ? undefined : hat.params.filter((value): value is string => typeof value === 'string');
         if (event === 'keyPress') for (const value of filterValues ?? []) this.keys?.add(Number(value));
+        this.guarded = this.callsEndless(stack);
         const body = yield* this.compileStack(stack.slice(1), '  ', `object:${object.id}:${hat.id}`);
         this.plans.push({
           targetIndex,
@@ -312,6 +311,10 @@ export class Codegen {
   // unsettled and stay thread frames, which keeps recursion off the JS stack.
   private functionOrder(): number[] {
     const functions = this.input.functions;
+    for (const fn of functions) {
+      const define = this.definition(fn);
+      if (define && functionBody(define).some((block) => block.type === `func_${fn.id}`)) this.endless.add(`func_${fn.id}`);
+    }
     if (this.input.liveEditing) return functions.map((_, index) => index);
     const order: number[] = [];
     const seen = new Set<number>();
@@ -330,6 +333,18 @@ export class Codegen {
       }
     }
     return order;
+  }
+
+  private callsEndless(blocks: RawBlock[]): boolean {
+    if (!this.endless.size) return false;
+    const open: unknown[] = [...blocks];
+    while (open.length) {
+      const block = open.pop();
+      if (!isBlock(block)) continue;
+      if (this.endless.has(block.type)) return true;
+      for (const stack of block.statements ?? []) for (const inner of stack ?? []) open.push(inner);
+    }
+    return false;
   }
 
   private callsIn(index: number): number[] {
@@ -479,6 +494,7 @@ export class Codegen {
     const previousLabel = this.funcLabel;
     this.funcLabel = 'fn';
     const statements = functionBody(stack!);
+    this.guarded = this.callsEndless(statements);
     const body = yield* this.compileStack(statements, '    ', `function:${fn.id}`);
     this.funcLabel = previousLabel;
 
@@ -567,7 +583,7 @@ export class Codegen {
 
   private *compileStatement(block: RawBlock, ind: string): Generator<void, string, unknown> {
     let body = yield* this.statementCode(block, ind);
-    if (body && !block.statements?.length && block.params.some(playsSound)) {
+    if (body && this.guarded && !block.statements?.length) {
       body = `${ind}try {\n${body}${ind}} catch (x) { if (!O.errorIgnored(x)) throw x; }\n`;
     }
     if (!body || INPUT_CONTROL.has(block.type) || !this.hasCall(block)) return body;

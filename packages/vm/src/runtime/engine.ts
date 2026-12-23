@@ -364,6 +364,8 @@ export class Vm implements Project {
   listLimit = ENTRY_LIST_MAX_LENGTH;
   // Set by an endless recursion; see `overflow` in ops.ts.
   errorsIgnoredUntil = 0;
+  overflowFrame = -1;
+  overflows = 0;
   frame = 0;
   answer: string | number = '';
   answerVisible = true;
@@ -1289,6 +1291,8 @@ export class Vm implements Project {
     this.state = 'run';
     this.clock = 0;
     this.errorsIgnoredUntil = 0;
+    this.overflowFrame = -1;
+    this.overflows = 0;
     this.lastStoreFlush = 0;
     this.frame = 0;
     this.lastTime = null;

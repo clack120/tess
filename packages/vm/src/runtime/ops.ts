@@ -1761,11 +1761,17 @@ export function createOps(vm: Vm) {
     // the project, so the script goes on after the call, and errors stay ignored while Entry's
     // `stopProjectWithToast` is throttled (300 ms).
     overflow(): void {
-      vm.errorsIgnoredUntil = vm.clock + 300;
+      if (vm.overflowFrame !== vm.frame) {
+        vm.overflowFrame = vm.frame;
+        vm.overflows = 0;
+      }
+      // Two endless calls in one function would double at every level and freeze the page, as they do Entry's.
+      if (++vm.overflows > 1000) throw new RangeError('함수 호출이 너무 깊습니다 (끝나지 않는 재귀)');
+      if (vm.clock >= vm.errorsIgnoredUntil) vm.errorsIgnoredUntil = vm.clock + 300;
     },
 
     errorIgnored(error: unknown): boolean {
-      return !(error instanceof ThreadStop) && vm.clock < vm.errorsIgnoredUntil;
+      return !(error instanceof ThreadStop) && vm.overflows <= 1000 && vm.clock < vm.errorsIgnoredUntil;
     },
 
     repeatCount(value: number): number {

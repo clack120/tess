@@ -86,3 +86,22 @@ test('a function that waits keeps its callers waiting', () => {
   const result = run([b('func_caller'), set('z', n(1))], [caller, slow]);
   assert.deepEqual([result.x, result.y, result.z].map(Number), [0, 0, 0]);
 });
+
+const endless = (extra: Block[] = []) => fn('rec', [b('func_rec'), ...extra]);
+const fail = () => b('remove_value_from_list', [n(1), 'missing', null]);
+
+for (const options of [{}, { liveEditing: true }]) {
+  test(`after an endless recursion a failing block is skipped for 300 ms ${JSON.stringify(options)}`, () => {
+    const soon = run([b('func_rec'), set('x', n(1)), fail(), set('y', n(1))], [endless()], options);
+    assert.deepEqual([Number(soon.x), Number(soon.y), soon.vm.errors.length], [1, 1, 0]);
+    const late = run([b('func_rec'), b('wait_second', [n(0.001), null]), set('x', n(1)), fail()], [endless()], options);
+    assert.equal(late.vm.errors.length, 0);
+    const plain = run([set('x', n(1)), fail(), set('y', n(1))], [endless()], options);
+    assert.equal(plain.vm.errors.length, 1, 'without the recursion the error still stops the work');
+  });
+}
+
+test('two endless calls in one function stop with an error instead of freezing', () => {
+  const { vm } = run([b('func_rec'), set('y', n(1))], [endless([b('func_rec')])]);
+  assert.match(vm.errors[0]!.message, /끝나지 않는 재귀/);
+});
