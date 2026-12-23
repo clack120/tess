@@ -1528,6 +1528,11 @@ export function createOps(vm: Vm) {
       vm.renderer?.stamp?.(entity);
     },
 
+    // Table edits happen as soon as they start; only the wait after them is skipped.
+    begin(steps: Generator<number, void>): void {
+      steps.next();
+    },
+
     *tableAppend(index: TableRef, property: string): Generator<number, void> {
       yield* settle((async () => {
         const target = tableAt(index) ?? tableError(index, 'append_row_to_table', { property });

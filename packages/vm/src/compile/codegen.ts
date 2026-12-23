@@ -962,6 +962,16 @@ export class Codegen {
     }
   }
 
+  // The header slot drops the promise of a table block, so the script goes on without waiting for it.
+  private fieldRead(block: RawBlock): string {
+    const p = block.params;
+    if (block.type === 'append_row_to_table') return `O.begin(O.tableAppend(${this.tableRef(p[0])}, ${this.str(p[1])}))`;
+    if (block.type === 'insert_row_to_table') {
+      return `O.begin(O.tableInsert(${this.tableRef(p[0])}, ${this.num(p[1])}, ${this.str(p[2])}))`;
+    }
+    return this.raw(block);
+  }
+
   private isParked(param: unknown): boolean {
     return isBlock(param) && (param.type === 'function_field_string' || param.type === 'function_field_boolean');
   }
@@ -1498,7 +1508,7 @@ export class Codegen {
       // A function header's slot has no effect of its own: its two slots are read and it holds undefined.
       case 'function_field_string':
       case 'function_field_boolean': {
-        const reads = [p[0], p[1]].filter(isBlock).map((param) => this.raw(param));
+        const reads = [p[0], p[1]].filter(isBlock).map((param) => this.fieldRead(param));
         return reads.length ? { code: `(${reads.join(', ')}, undefined)`, kind: 'any' } : NULL_VALUE;
       }
 

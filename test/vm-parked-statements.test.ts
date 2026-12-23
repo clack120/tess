@@ -19,7 +19,8 @@ function run(script: Block[], functions: unknown[] = [], options: Record<string,
     objects: [{ id: 'o', name: 'o', scene: 's', objectType: 'sprite', script: [[b('when_run_button_click', [null]), ...script]],
       sprite: { pictures: [], sounds: [] }, entity: { x: 0, y: 0, visible: true, scaleX: 1, scaleY: 1, width: 10, height: 10 } }],
     variables: ['x', 'y', 'z'].map((id) => ({ id, name: id, variableType: 'variable', value: 0, object: null })),
-    functions, messages: [], tables: [],
+    functions, messages: [],
+    tables: [{ id: 't', name: 't', fields: ['a'], data: [], chart: [] }],
   } as never);
   vm.start();
   for (let at = 0; at < 5; at++) vm.tick();
@@ -43,6 +44,14 @@ for (const options of [{}, { liveEditing: true }]) {
     assert.deepEqual([Number(result.x), Number(result.z)], [2, 1]);
   });
 }
+
+test('a table block in a function header slot does not make the script wait', () => {
+  const append = () => b('append_row_to_table', ['t', 'ROW', null]);
+  const { vm } = run([set('y', field(append(), field(append()))), set('x', b('get_table_count', ['t', 'ROW']))]);
+  assert.equal(vm.tables[0]!.rows.length, 2);
+  assert.equal(Number(vm.variables[0]!.getValue()), 3, 'the count includes the field names');
+  assert.equal(vm.errors.length, 0);
+});
 
 const fn = (id: string, body: Block[], locals: string[] = [], value?: Block) => ({
   id, type: value ? 'value' : 'normal', useLocalVariables: true,
