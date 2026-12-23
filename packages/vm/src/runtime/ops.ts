@@ -1771,7 +1771,7 @@ export function createOps(vm: Vm) {
     },
 
     errorIgnored(error: unknown): boolean {
-      return !(error instanceof ThreadStop) && vm.overflows <= 1000 && vm.clock < vm.errorsIgnoredUntil;
+      return error instanceof Error && !(error instanceof ThreadStop) && vm.overflows <= 1000 && vm.clock < vm.errorsIgnoredUntil;
     },
 
     repeatCount(value: number): number {

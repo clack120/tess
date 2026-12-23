@@ -262,8 +262,9 @@ test('값 자리에 함수 호출이 같이 있으면 치트로 삼키지 않는
   const carrier = {
     id: 'c', type: 'wait_second',
     params: [
-      { id: 'k', type: 'func_zz', params: [] },
-      { id: 'f', type: 'continue_repeat', params: [null] },
+      { id: 's', type: 'calc_basic', params: [
+        { id: 'k', type: 'func_zz', params: [] }, 'PLUS', { id: 'f', type: 'continue_repeat', params: [null] },
+      ] },
       null,
     ],
     statements: [],

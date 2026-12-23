@@ -21,6 +21,8 @@ export class LiveCode {
   readonly exit = Symbol('exit executor');
   readonly break = Symbol('break loop');
   readonly continue = Symbol('continue loop');
+  // Loops that a thrown break or continue still has to pass.
+  outer = 0;
   functions: CompiledFunction[] = [];
   private blocks: NonNullable<LiveProgram['blocks']> = {};
   private sequences: NonNullable<LiveProgram['sequences']> = {};
@@ -35,6 +37,14 @@ export class LiveCode {
     this.blockTypes = program.blockTypes ?? {};
     this.functions = program.functions;
     this.trace = trace;
+  }
+
+  // Whether a break or continue ends at the loop that caught it.
+  lands(thrown: unknown): boolean {
+    if (thrown !== this.break && thrown !== this.continue) return false;
+    if (this.outer === 0) return true;
+    this.outer -= 1;
+    return false;
   }
 
   *check(id: string, context: LiveContext, thread: Thread): Generator<Yielded, unknown, unknown> {

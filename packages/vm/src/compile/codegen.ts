@@ -134,13 +134,14 @@ function controlValue(param: unknown): number | undefined {
   return isBlock(param) ? pick(LOOP_CONTROLS, param.type) : undefined;
 }
 
-function holdsControl(param: unknown): boolean {
-  return controlValue(param) !== undefined || isBlock(param) && (param.params ?? []).some(holdsControl);
+// Entry keeps a block found in a dropdown as plain data and never runs it.
+function isSlot(block: RawBlock, at: number): boolean {
+  return blockShape(block.type)?.slots.includes(at) ?? true;
 }
 
-function withControlValues(param: unknown): unknown {
-  if (!isBlock(param)) return param;
-  return controlValue(param) ?? { ...param, params: (param.params ?? []).map(withControlValues) };
+function holdsControl(block: RawBlock): boolean {
+  return (block.params ?? []).some((param, at) => isBlock(param) && isSlot(block, at) &&
+    (controlValue(param) !== undefined || holdsControl(param)));
 }
 
 // Blocks a value slot only starts: they wait, or steer the script around them.
@@ -210,6 +211,8 @@ export class Codegen {
   private outerIf: boolean | null = null;
   // Loops that can skip yielding need a spin guard.
   private readonly spinning: boolean[] = [];
+  // Depths of the loops that a control in an inner loop leaves or continues.
+  private readonly labelled = new Set<number>();
   // Ending a function executor jumps to this label.
   private funcLabel: string | null = null;
 
@@ -577,7 +580,7 @@ export class Codegen {
     if (body && this.guarded && !block.statements?.length) {
       body = `${ind}try {\n${body}${ind}} catch (x) { if (!O.errorIgnored(x)) throw x; }\n`;
     }
-    if (!body || INPUT_CONTROL.has(block.type) || !this.hasCall(block) || block.params.some(holdsControl)) return body;
+    if (!body || INPUT_CONTROL.has(block.type) || !this.hasCall(block) || holdsControl(block)) return body;
     return `${ind}do { const evaluation = th.asyncCalls;\n${body}` +
       `${ind}if (th.asyncCalls !== evaluation) { const repeat = R.state === 'pause'; yield 2; if (repeat) continue; }\n` +
       `${ind}break;\n${ind}} while (true);\n`;
@@ -587,17 +590,9 @@ export class Codegen {
     const p = block.params;
     const line = (code: string) => `${ind}${code}\n`;
 
-    // A loop control in a slot pops the call stack while the block that holds it still runs. A block that
-    // finishes goes on after the loop; one that waits lost its place, so the loop goes round at once.
-    if (!block.statements?.length && p.some(holdsControl)) {
-      const plain = { ...block, params: p.map(withControlValues) };
-      const own = this.probe(plain, ind);
-      const finishes = own !== null && (!/\byield\b/.test(own) || block.type.startsWith('func_')) ||
-        (block.type === 'wait_until_true' && controlValue(p[0]) !== undefined);
-      const go = this.unwind(finishes ? 'leave' : 'again');
-      if (!go) return own ?? (yield* this.statementCode(plain, ind));
-      if (finishes) return (block.type === 'wait_until_true' ? '' : own) + line(go);
-      return plain.params.filter((param) => !inertValue(param)).map((param) => line(`${this.raw(param)};`)).join('') + line(go);
+    if (holdsControl(block)) {
+      const carried = yield* this.carrier(block, ind);
+      if (carried !== null) return carried;
     }
 
     switch (block.type) {
@@ -1000,7 +995,7 @@ export class Codegen {
 
   // Entry runs a statement block found in a value slot while reading the slot, which then holds undefined.
   private parkedStatement(block: RawBlock): Value | null {
-    if (block.statements?.some((stack) => stack?.length) || UNPARKABLE.has(block.type) || block.params.some(holdsControl)) return null;
+    if (block.statements?.some((stack) => stack?.length) || UNPARKABLE.has(block.type) || holdsControl(block)) return null;
     const code = this.probe(block, '');
     // A script cannot be left from inside an expression.
     if (code === null || /\b(return|break|continue)\b/.test(code.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) return null;
@@ -1009,21 +1004,92 @@ export class Codegen {
       : { code: `(() => {\n${code}})()`, kind: 'any' };
   }
 
-  // Entry pops its call stack to the innermost loop, or else to the outermost block: the definition of a
-  // function, or an `if` of a script. With nothing to pop this is empty, and the script goes on.
-  private unwind(to: 'again' | 'leave', yields = false): string {
-    if (this.loopDepth > 0) {
-      if (to === 'again' && !yields && this.spinning.length) {
-        // This iteration skips yielding, so the enclosing loop needs a guard.
-        this.spinning[this.spinning.length - 1] = true;
+  // A loop control in a slot pops the call stack while the block that holds it still runs. A block that
+  // finishes goes on after the block popped to; one that waits lost its place, so that block runs again at
+  // once. A body runs from there once. Null when the block is not affected.
+  private *carrier(block: RawBlock, ind: string): Generator<void, string | null, unknown> {
+    const line = (code: string) => `${ind}${code}\n`;
+    let pops = 0;
+    const inputs = (of: RawBlock): RawBlock => ({
+      ...of, params: (of.params ?? []).map((param, at) => isSlot(of, at) ? read(param) : param),
+    });
+    const read = (param: unknown): unknown => {
+      if (!isBlock(param)) return param;
+      const value = controlValue(param);
+      if (value === undefined) return inputs(param);
+      const at = this.popped(Math.max(pops, 1));
+      // With nothing left to pop, both controls return the same value.
+      const last = at === null || pops > 0 && (at === 'block' || at === 0 && !this.funcLabel && this.outerIf === null);
+      pops += 1;
+      return last ? LOOP_CONTROLS.stop_repeat : value;
+    };
+    const plain = inputs(block);
+    const p = plain.params;
+    const target = this.popped(pops);
+    if (target === null) return yield* this.statementCode(plain, ind);
+
+    const body = function* (this: Codegen, at: number): Generator<void, string, unknown> {
+      const blocks = block.statements?.[at] ?? [];
+      const code = yield* this.compileStack(blocks, `${ind}  `, `${block.id}:${at}`);
+      // Going back to a loop costs a frame, and so does an empty body.
+      return code + `${ind}  ${target === 'block' && blocks.length ? '' : 'yield 0; '}${this.unwind('again', true, pops)}\n`;
+    }.bind(this);
+    switch (block.type) {
+      case '_if':
+        return line(`if (${this.condition(p[0])}) {`) + (yield* body(0)) + line('}') + line(this.unwind('leave', false, pops));
+      case 'if_else':
+        return line(`if (${this.condition(p[0])}) {`) + (yield* body(0)) + line('} else {') + (yield* body(1)) + line('}');
+      case 'repeat_basic':
+        return line(`if (O.repeatCount(${this.num(p[0])}) > 0) {`) + (yield* body(0)) + line('}') +
+          line(this.unwind('leave', false, pops));
+      case 'repeat_while_true': {
+        const not = text(p[1] ?? 'until') === 'until' ? '!' : '';
+        return line(`if (${not}(${this.condition(p[0])})) {`) + (yield* body(0)) + line('}') +
+          line(this.unwind('leave', false, pops));
       }
-      if (this.input.liveEditing) return to === 'leave' ? 'throw R.liveCode.break;' : 'throw R.liveCode.continue;';
-      return to === 'leave' ? 'break;' : 'continue;';
     }
-    if (this.funcLabel) return this.endExecutor();
-    if (this.outerIf === null) return '';
-    this.outerIf = true;
-    return this.input.liveEditing ? 'throw R.liveCode.break;' : 'break top;';
+    if (block.statements?.length) return null;
+
+    const own = this.probe(plain, ind);
+    const passes = block.type === 'wait_until_true' && controlValue(block.params[0]) !== undefined;
+    const finishes = passes || own !== null && (!/\byield\b/.test(own) || block.type.startsWith('func_'));
+    if (finishes) return (passes ? '' : own) + line(this.unwind('leave', false, pops));
+    return p.filter((param) => !inertValue(param)).map((param) => line(`${this.raw(param)};`)).join('') +
+      line(this.unwind('again', false, pops));
+  }
+
+  // Where Entry's call stack is after popping: a loop by its depth, or else the outermost block, which is
+  // the definition of a function or an `if` of a script. Null when there is nothing to pop.
+  private popped(pops: number): number | 'block' | null {
+    if (pops <= this.loopDepth) return this.loopDepth - pops;
+    if (this.funcLabel || this.outerIf !== null) return 'block';
+    return this.loopDepth > 0 ? 0 : null;
+  }
+
+  // Goes to the block popped to. Empty when there is none, and the script goes on.
+  private unwind(to: 'again' | 'leave', yields = false, pops = 1): string {
+    const target = this.popped(pops);
+    if (target === null) return '';
+    if (target === 'block') {
+      if (this.funcLabel) return this.endExecutor();
+      this.outerIf = true;
+      return this.input.liveEditing ? `R.liveCode.outer = ${this.loopDepth}; throw R.liveCode.break;` : 'break top;';
+    }
+    const outer = this.loopDepth - 1 - target;
+    const guard = this.spinning.length - 1 - outer;
+    if (to === 'again' && !yields && guard >= 0) {
+      // This iteration skips yielding, so the loop needs a guard.
+      this.spinning[guard] = true;
+    }
+    const step = to === 'leave' ? 'break' : 'continue';
+    if (this.input.liveEditing) return `R.liveCode.outer = ${outer}; throw R.liveCode.${step};`;
+    if (outer === 0) return `${step};`;
+    this.labelled.add(target);
+    return `${step} loop${target};`;
+  }
+
+  private loopLabel(depth: number): string {
+    return this.labelled.delete(depth) ? `loop${depth}: ` : '';
   }
 
   // Compiles an `if`, which a loop control outside any loop can leave.
@@ -1062,7 +1128,7 @@ export class Codegen {
     const head = spins ? `, s${depth} = 0, m${depth} = O.frame()` : '';
     return (
       `${ind}{ let ${varName} = O.repeatCount(${count})${head};\n` +
-      `${ind}while (${varName} !== 0 && !(${varName} < 0)) { ${varName}--;\n` +
+      `${ind}${this.loopLabel(depth)}while (${varName} !== 0 && !(${varName} < 0)) { ${varName}--;\n` +
       (spins ? this.spinGuard(depth, ind) : '') +
       inner +
       `${ind}  yield 0;\n${ind}} }\n`
@@ -1095,7 +1161,7 @@ export class Codegen {
 
   private loopBody(body: string, ind: string): string {
     return this.input.liveEditing
-      ? `${ind}  try {\n${body}${ind}  } catch (x) { if (x === R.liveCode.break) break; if (x === R.liveCode.continue) continue; throw x; }\n${ind}  e = ctx.entity;\n`
+      ? `${ind}  try {\n${body}${ind}  } catch (x) { if (!R.liveCode.lands(x)) throw x; if (x === R.liveCode.break) break; continue; }\n${ind}  e = ctx.entity;\n`
       : body;
   }
 
@@ -1108,13 +1174,14 @@ export class Codegen {
     const inner = this.loopBody(yield* this.compileStack(body, `${ind}  `, `${id}:0`), ind);
     const spins = (this.spinning.pop() ?? false) || frameless;
     this.loopDepth -= 1;
+    const label = this.loopLabel(depth);
     const tail = frameless ? '' : `${ind}  yield 0;\n`;
     if (!spins) {
-      return `${ind}${header}\n${inner}${tail}${ind}}\n`;
+      return `${ind}${label}${header}\n${inner}${tail}${ind}}\n`;
     }
     return (
       `${ind}{ let s${depth} = 0, m${depth} = O.frame();\n` +
-      `${ind}${header}\n${this.spinGuard(depth, ind)}${inner}${tail}${ind}} }\n`
+      `${ind}${label}${header}\n${this.spinGuard(depth, ind)}${inner}${tail}${ind}} }\n`
     );
   }
 
