@@ -1,5 +1,7 @@
 // Match Entry's conversions and decimal arithmetic while keeping fast paths for ordinary doubles.
 
+import { addNum, decimalOf, divNum, mulNum, subNum } from './decimal.ts';
+
 // Match Entry number slots: parseFloat, then zero if parsing fails.
 export function num(value: unknown): number {
   // Skip string conversion for numbers, but retain Entry's zero fallback for NaN and negative zero.
@@ -136,96 +138,7 @@ export function decimals(x: number): number {
   return decimalsBelow(x < 0 ? -x : x, DECIMAL_CAP);
 }
 
-// Entry constructs BigNumber from each number's decimal spelling. Preserve those
-// exact decimals until the final conversion to a JavaScript number.
-const decimalPartsCache = new Map<number, [bigint, number]>();
-const DECIMAL_PARTS_CACHE_LIMIT = 1024;
-
-function decimalParts(value: number): [bigint, number] {
-  const cached = decimalPartsCache.get(value);
-  if (cached) return cached;
-  const text = String(value);
-  const e = text.indexOf('e');
-  const dot = text.indexOf('.');
-  const end = e < 0 ? text.length : e;
-  const digits = dot < 0 ? text.slice(0, end) : text.slice(0, dot) + text.slice(dot + 1, end);
-  const exponent = (e < 0 ? 0 : Number(text.slice(e + 1))) - (dot < 0 ? 0 : end - dot - 1);
-  const result: [bigint, number] = [BigInt(digits), exponent];
-  // Bound memory when scripts generate many distinct values.
-  if (decimalPartsCache.size >= DECIMAL_PARTS_CACHE_LIMIT) decimalPartsCache.clear();
-  decimalPartsCache.set(value, result);
-  return result;
-}
-
-// These decimal powers occur in the normal input range. Larger exponents keep
-// the exact general path without growing a cache for unusual inputs.
-const BIG_TENS = Array.from({ length: 33 }, (_, i) => 10n ** BigInt(i));
-const bigTen = (exponent: number): bigint => BIG_TENS[exponent] ?? 10n ** BigInt(exponent);
-
-// Scripts often evaluate the same two divisions for many objects in turn.
-// Keep only the last two finite, nonzero-operand results; a cache miss still
-// uses the exact decimal path below.
-let divisionA1 = NaN, divisionB1 = NaN, divisionResult1 = NaN;
-let divisionA2 = NaN, divisionB2 = NaN, divisionResult2 = NaN;
-
-// If both the coefficient and 10^|exponent| are exact doubles, IEEE arithmetic
-// rounds the same exact decimal rational as Number's decimal string parser.
-function decimalNumber(coefficient: bigint, exponent: number): number {
-  if (exponent >= -15 && exponent <= 15 && coefficient >= -9007199254740991n && coefficient <= 9007199254740991n) {
-    const n = Number(coefficient);
-    return exponent < 0 ? n / TENS[-exponent]! : n * TENS[exponent]!;
-  }
-  return Number(`${coefficient}e${exponent}`);
-}
-
-function decimalArithmetic(a: number, b: number, op: 'add' | 'sub' | 'mul' | 'div'): number {
-  const result = op === 'add' ? a + b : op === 'sub' ? a - b : op === 'mul' ? a * b : a / b;
-  if (!Number.isFinite(a) || !Number.isFinite(b) || (op === 'div' && b === 0)) return result;
-  // Exact integer calculations avoid decimal parsing and allocation in hot loops.
-  if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && Number.isSafeInteger(result)
-      && (op !== 'div' || Number.isInteger(result))) return result;
-  if ((op === 'mul' && (a === 0 || b === 0)) || (op === 'div' && a === 0)) return result;
-  // Addition or subtraction of zero preserves the exact decimal value. Keep
-  // this after the integer path, which also handles the signs of zero.
-  if ((op === 'add' && (a === 0 || b === 0)) || (op === 'sub' && b === 0)) return result;
-  if (op === 'div') {
-    if (a === divisionA1 && b === divisionB1) return divisionResult1;
-    if (a === divisionA2 && b === divisionB2) {
-      const previousA = divisionA1, previousB = divisionB1, previousResult = divisionResult1;
-      divisionA1 = divisionA2; divisionB1 = divisionB2; divisionResult1 = divisionResult2;
-      divisionA2 = previousA; divisionB2 = previousB; divisionResult2 = previousResult;
-      return divisionResult1;
-    }
-  }
-  const [left, leftExp] = decimalParts(a);
-  const [right, rightExp] = decimalParts(b);
-  if (op === 'mul') return decimalNumber(left * right, leftExp + rightExp);
-  if (op === 'div') {
-    // BigNumber uses 20 decimal places, rounding halfway away from zero.
-    const shift = leftExp - rightExp + MAX_DECIMALS;
-    const numerator = shift >= 0 ? left * bigTen(shift) : left;
-    const denominator = shift < 0 ? right * bigTen(-shift) : right;
-    let quotient = numerator / denominator;
-    const remainder = numerator % denominator;
-    const magnitude = (n: bigint) => n < 0n ? -n : n;
-    if (magnitude(remainder) * 2n >= magnitude(denominator)) {
-      quotient += (numerator < 0n) !== (denominator < 0n) ? -1n : 1n;
-    }
-    const value = quotient === 0n && (a < 0) !== (b < 0) ? -0 : decimalNumber(quotient, -MAX_DECIMALS);
-    divisionA2 = divisionA1; divisionB2 = divisionB1; divisionResult2 = divisionResult1;
-    divisionA1 = a; divisionB1 = b; divisionResult1 = value;
-    return value;
-  }
-  const exponent = Math.min(leftExp, rightExp);
-  const l = left * bigTen(leftExp - exponent);
-  const r = right * bigTen(rightExp - exponent);
-  return decimalNumber(op === 'add' ? l + r : l - r, exponent);
-}
-
-export function addNum(a: number, b: number): number { return decimalArithmetic(a, b, 'add'); }
-export function subNum(a: number, b: number): number { return decimalArithmetic(a, b, 'sub'); }
-export function mulNum(a: number, b: number): number { return decimalArithmetic(a, b, 'mul'); }
-export function divNum(a: number, b: number): number { return decimalArithmetic(a, b, 'div'); }
+export { addNum, subNum, mulNum, divNum };
 
 // The kernel supplies cached decimal tails; exact decimal operations need only operands.
 export function addNumWith(a: number, b: number, _ta: number, _tb: number): number { return addNum(a, b); }
@@ -328,8 +241,8 @@ export function mod(value: number, divisor: number): number {
   if (!Number.isFinite(value) || !Number.isFinite(divisor) || divisor <= 0) return r;
   if (Number.isSafeInteger(value) && Number.isSafeInteger(divisor)
       && Math.abs(divisor) <= Number.MAX_SAFE_INTEGER / 2) return r;
-  const [left, leftExp] = decimalParts(value);
-  const [right, rightExp] = decimalParts(divisor);
+  const [left, leftExp] = decimalOf(value);
+  const [right, rightExp] = decimalOf(divisor);
   const exponent = Math.min(leftExp, rightExp);
   const a = left * 10n ** BigInt(leftExp - exponent);
   const b = right * 10n ** BigInt(rightExp - exponent);
