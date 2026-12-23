@@ -69,6 +69,14 @@ export function initialEffects(): Effects {
   return { blur: 0, hue: 0, hsv: 0, brightness: 0, contrast: 0, saturation: 0, alpha: 1 };
 }
 
+// A canvas ignores a line width that is not a positive finite number and keeps the previous one
+// of the same shape (1 at its start), so Entry draws such a pen at the width of its last piece.
+export function strokeWidth(state: BrushState): number {
+  const width = state.thickness;
+  if (width > 0 && Number.isFinite(width)) return width;
+  return state.strokes.length ? state.strokes[state.strokes.length - 1]!.thickness : 1;
+}
+
 export interface BrushState {
   color: string;
   thickness: number;
@@ -749,6 +757,8 @@ const FINISH = Symbol('finish');
 export type ScriptBody = (entity: Entity, thread: Thread) => Generator<Yielded, void, unknown>;
 
 export type CompiledFunction = (entity: Entity, thread: Thread, args: unknown[]) => CallFrame;
+// A function that never yields, called without a frame.
+export type DirectFunction = (entity: Entity, thread: Thread, args: unknown[]) => unknown;
 
 export class Thread {
   readonly target: Target;
@@ -765,6 +775,8 @@ export class Thread {
   done = false;
   // Preserve the call stack before unwinding an error.
   failedFrames: CallFrame[] | null = null;
+  // Plain calls an error left, innermost first; they have no frame of their own.
+  failedCalls: { error: unknown; functions: CompiledFunction[] } | null = null;
   running = false;
   state: Record<string, unknown> = {};
   depth = 0;
@@ -793,6 +805,7 @@ export class Thread {
     this.waitingInputs = false;
     this.waitingAnimation = false;
     this.failedFrames = null;
+    this.failedCalls = null;
     this.state = {};
     this.depth = 0;
     this.suspensions = 0;
@@ -827,6 +840,11 @@ export class Thread {
     } finally {
       this.running = false;
     }
+  }
+
+  failedIn(fn: CompiledFunction, error: unknown): void {
+    if (this.failedCalls?.error !== error) this.failedCalls = { error, functions: [] };
+    this.failedCalls!.functions.push(fn);
   }
 
   reenter(frame: CallFrame, inputs: () => CallFrame): CallFrame {

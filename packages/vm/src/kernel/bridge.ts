@@ -6,7 +6,7 @@ import { scalarPlaces } from './values.ts';
 import type { Variable } from '../runtime/model.ts';
 
 // Leave room for kernel calls inside Entry's call depth limit.
-const CALL_DEPTH_LIMIT = 1000000;
+const CALL_DEPTH_LIMIT = 100_000;
 
 // Measure enough calls to decide whether crossing into the kernel is worthwhile.
 const TRIAL_CALLS = 24;

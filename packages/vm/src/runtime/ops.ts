@@ -2,9 +2,9 @@ import { BOUNCE_THRESHOLD, TOUCH_THRESHOLD } from '../collision/detect.ts';
 import * as cast from './cast.ts';
 import {
   COLLISION,
-  ENTRY_LIST_MAX_LENGTH,
   newBrush,
   stage,
+  strokeWidth,
   type BrushState,
   type Entity,
   type Target,
@@ -266,7 +266,7 @@ export function createOps(vm: Vm) {
     if (state.path.length >= 4 && (which === 'brush' || state.fill)) {
       state.strokes.push({
         color: state.color,
-        thickness: state.thickness,
+        thickness: strokeWidth(state),
         opacity: state.opacity,
         points: state.path,
         fill: which === 'paint',
@@ -881,7 +881,7 @@ export function createOps(vm: Vm) {
       const pending = realtime ? vm.applyRealtime(list, { type: 'append', data: value as string | number | boolean }) : undefined;
       if (pending) return pending;
       list.array.push({ data: value as string | number });
-      if (!list.isRealTime && list.array.length > ENTRY_LIST_MAX_LENGTH) list.array.splice(0, list.array.length - ENTRY_LIST_MAX_LENGTH);
+      if (!list.isRealTime && list.array.length > vm.listLimit) list.array.shift();
       list.touch();
       return undefined;
     },
@@ -909,7 +909,7 @@ export function createOps(vm: Vm) {
       const pending = realtime ? vm.applyRealtime(list, { type: 'insert', index: Number(raw) - 1, data: value as string | number | boolean }) : undefined;
       if (pending) return pending;
       list.array.splice(Number(raw) - 1, 0, { data: value as string | number });
-      if (!list.isRealTime && list.array.length > ENTRY_LIST_MAX_LENGTH) list.array.splice(0, list.array.length - ENTRY_LIST_MAX_LENGTH);
+      if (!list.isRealTime && list.array.length > vm.listLimit) list.array.shift();
       list.touch();
       return undefined;
     },
@@ -1750,6 +1750,17 @@ export function createOps(vm: Vm) {
 
     frame(): number {
       return vm.frame;
+    },
+
+    // An endless recursion overflows Entry's stack. The overflow also breaks the call that would stop
+    // the project, so the script goes on after the call, and errors stay ignored while Entry's
+    // `stopProjectWithToast` is throttled (300 ms).
+    overflow(): void {
+      vm.errorsIgnoredUntil = vm.clock + 300;
+    },
+
+    errorIgnored(error: unknown): boolean {
+      return !(error instanceof ThreadStop) && vm.clock < vm.errorsIgnoredUntil;
     },
 
     repeatCount(value: number): number {

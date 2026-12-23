@@ -2347,7 +2347,7 @@ test('차트 창은 캔버스가 아니라 HTML 로 띄운다', () => {
 });
 
 // Entry catches function stack overflow inside the call and lets the caller continue.
-test('끝없는 재귀는 엔트리처럼 오류로 멈춘다', () => {
+test('끝없는 재귀는 엔트리처럼 다음 블록부터 이어진다', () => {
   const vm = runVm(
     wrap(
       `깊이 = 0
@@ -2363,17 +2363,15 @@ end`,
     ),
   );
   vm.tick();
-  assert.deepEqual(vm.errors.map((error) => error.message), ['함수 호출이 너무 깊습니다 (끝나지 않는 재귀)']);
-  assert.match(vm.errors[0]!.where!, /함수 재귀 ×1000001$/, "the call that passed the limit counts too");
-  assert.equal(valueOf(vm, '끝났다'), 0, '부르던 자리도 이어지지 않습니다');
-  const depth = vm.errors[0]!.snapshot!.variables.find(v => v.name === '깊이')!.values[0]!;
-  assert.ok((depth.type === 'number' || depth.type === 'string') && Number(depth.value) === 1000000,
-    '한계(100만)까지 자바스크립트 스택과 상관없이 들어갑니다');
+  // Real EntryJS: the overflow also breaks the call that would stop the project.
+  assert.deepEqual(vm.errors, []);
+  assert.equal(valueOf(vm, '끝났다'), 1);
+  assert.equal(valueOf(vm, '깊이'), 100_000, '자바스크립트 스택과 상관없이 한계까지 들어갑니다');
   const source = fs.readFileSync(
     path.join(root, 'packages/vm/src/compile/codegen.ts'),
     'utf-8',
   );
-  assert.match(source, /const CALL_DEPTH_LIMIT = \d+;/, '한계는 이름 붙은 상수입니다');
+  assert.match(source, /const CALL_DEPTH_LIMIT = [\d_]+;/, '한계는 이름 붙은 상수입니다');
 });
 
 test('재귀 한계는 호출이 끝나면 돌아온다', () => {
@@ -2429,6 +2427,22 @@ function extrasVm(): { vm: Vm; calls: string[][] } {
 
 const extraValue = (vm: Vm, name: string) =>
   vm.variables.find((variable) => variable.name === name)?.getValue();
+
+test('$TESSVM 을 보는 작품도 이 실행기를 알아보고 리스트 5000개 제한 없이 돈다', () => {
+  const grow = (flag: string) => {
+    const project = compileProject(wrap('flag = flag', 'list a = [0]\nvar flag = 0'), { path: 'test.etp' }).project!;
+    for (const variable of project.variables as Array<{ name: string }>) if (variable.name === 'flag') variable.name = flag;
+    const vm = new Vm({ renderer: null, audio: null });
+    vm.load(project as never);
+    const list = vm.variables.find((variable) => variable.isList)!;
+    list.array = Array.from({ length: 5000 }, () => ({ data: 0 }));
+    vm.start();
+    vm.ops.listAppend(vm.targets[0]!.entity, vm.variables.indexOf(list), 1);
+    return { flag: Number(extraValue(vm, flag)), length: list.array.length };
+  };
+  assert.deepEqual(grow('$TESSVM'), { flag: 1, length: 5001 });
+  assert.deepEqual(grow('plain'), { flag: 0, length: 5000 });
+});
 
 test('$ENTROPY 은 작품이 한 블록도 돌기 전에 1 이다', () => {
   const vm = runVm(EXTRA_WORK);

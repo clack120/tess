@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { compileProject } from '@entropy/compiler';
 import { decompileProject } from '@entropy/decompiler';
 import { Vm } from '@entropy/vm';
+import { strokeWidth } from '../packages/vm/src/runtime/model.ts';
 
 function setup() {
   const result = compileProject('object "actor":\n when start do\n end\nend');
@@ -82,4 +83,17 @@ test('a clone inherits an active pen but begins its own path at the first moveme
   vm.ops.moveX(clone, 30);
   assert.deepEqual(clone.brush!.path, [60, 0, 90, 0]);
   assert.deepEqual(entity.brush!.path, [0, 0, 30, 0]);
+});
+
+test('a pen width canvas refuses draws at the width of the piece before it', () => {
+  const { vm, entity } = setup();
+  vm.ops.setThickness(entity, 6);
+  vm.ops.startDrawing(entity);
+  vm.ops.moveX(entity, 20);
+  vm.ops.setThickness(entity, -5);
+  vm.ops.moveX(entity, 20);
+  assert.equal(entity.brush!.thickness, -5, 'the block still stores what the work asked for');
+  assert.equal(strokeWidth(entity.brush!), 6);
+  vm.ops.eraseAll(entity);
+  assert.equal(strokeWidth(entity.brush!), 1, 'a new shape starts at the canvas default');
 });

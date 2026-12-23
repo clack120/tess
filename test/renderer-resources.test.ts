@@ -585,6 +585,21 @@ test('an old SVG rebake cannot replace a reloaded costume or leak its new raster
   renderer.destroy(); await s.settle(); assert.equal(s.cache.size, 0);
 });
 
+test('a replaced SVG texture outlives the frame that still draws it', async () => {
+  const s = setup(), renderer = s.create(); renderer.setSvgBudget = () => {};
+  renderer.loadVector = async (_picture: unknown, url: string, resolution: number) => {
+    const src = url + '?scale=' + resolution;
+    return { texture: await renderer.loadTexture(src, {}), src };
+  };
+  renderer.pictures.set('p', { ...s.picture('p', '/old.svg'), imageType: 'svg' });
+  renderer.svgBaked.set('p', { url: '/old.svg', src: '/old.svg?scale=1', resolution: 1 });
+  renderer.textures.set('p', await renderer.loadTexture('/old.svg?scale=1', {}));
+  await renderer.bakeVector('p', '/old.svg', 2); await s.settle();
+  assert.equal(renderer.svgBaked.get('p').src, '/old.svg?scale=2');
+  assert.equal(s.cache.size, 2, 'sprites hold the old texture until the next flush');
+  renderer.destroy(); await s.settle(); assert.equal(s.cache.size, 0);
+});
+
 test('finishing an obsolete load cannot remove a newer pending request for the same costume', async () => {
   const s = setup(), renderer = s.create(); renderer.setSvgBudget = () => {};
   s.hold(); const old = renderer.loadPicture(s.picture('p', '/old.png')); await s.settle();

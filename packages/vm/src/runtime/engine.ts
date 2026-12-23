@@ -27,6 +27,7 @@ import {
   type VariableValue,
   type VoiceProps,
   type CompiledFunction,
+  type DirectFunction,
   type CompiledScript,
   type Picture,
   type Project,
@@ -37,7 +38,7 @@ import {
 import { Table } from './table.ts';
 import { ThreadStop, createOps, type Ops } from './ops.ts';
 import { SaveStore, functionName } from './save.ts';
-import { Extras } from './extras.ts';
+import { Extras, isRunnerFlag } from './extras.ts';
 import { blockOfError, snapshotVm, RuntimeBlockError, type GeneratedTrace, type RuntimeValue, type VmSnapshot, type RuntimeErrorCode } from './diagnostics.ts';
 import { TextLearning, type MorphAnalyzer } from './text-learning.ts';
 import { ClusterLearning } from './cluster-learning.ts';
@@ -132,6 +133,7 @@ export interface Renderer extends RendererLike, Partial<TextMeasurer> {
 type ProgramFactory = (runtime: Vm) => LiveProgram & {
   scripts: CompiledScript['body'][];
   functions: CompiledFunction[];
+  direct: DirectFunction[];
 };
 
 interface ParsedSource {
@@ -358,6 +360,10 @@ export class Vm implements Project {
   currentSceneId = '';
   private startSceneId = '';
   clock = 0;
+  // Works that ask for this runner by name were written without Entry's list cap.
+  listLimit = ENTRY_LIST_MAX_LENGTH;
+  // Set by an endless recursion; see `overflow` in ops.ts.
+  errorsIgnoredUntil = 0;
   frame = 0;
   answer: string | number = '';
   answerVisible = true;
@@ -552,6 +558,7 @@ export class Vm implements Project {
     this.sttVisibleAtLoad = Array.isArray(project.aiUtilizeBlocks) && project.aiUtilizeBlocks.includes('audio');
     this.sttVisible = this.sttVisibleAtLoad;
     this.variables = [];
+    this.listLimit = project.variables.some(isRunnerFlag) ? Infinity : ENTRY_LIST_MAX_LENGTH;
     for (const raw of project.variables) {
       const type = String(raw.variableType ?? 'variable') as VariableKind;
       const variable = new Variable(
@@ -571,7 +578,7 @@ export class Vm implements Project {
       variable.isRealTime = Boolean(raw.isRealTime);
       variable.value = (raw.value as string | number) ?? 0;
       const initialArray = (raw.array as Array<{ data: string | number }>) ?? [];
-      variable.array = (variable.isList ? initialArray.slice(-ENTRY_LIST_MAX_LENGTH) : initialArray).map((item) => ({
+      variable.array = (variable.isList ? initialArray.slice(-this.listLimit) : initialArray).map((item) => ({
         data: item.data,
       }));
       variable.visible = Boolean(raw.visible);
@@ -744,7 +751,7 @@ export class Vm implements Project {
     const note = () => this.rememberFunctions(built.functions, input.functions);
     note();
     yield;
-    this.installKernel(input, built.functions);
+    this.installKernel(input, built.functions, built.direct);
     yield;
     note();
     this.scripts = program.plans.map((plan) => ({
@@ -768,7 +775,7 @@ export class Vm implements Project {
   }
 
   // Fall back to the original body on untouched data if kernel execution cannot preserve Entry behavior.
-  private installKernel(input: CompileInput, table: CompiledFunction[]): void {
+  private installKernel(input: CompileInput, table: CompiledFunction[], direct: DirectFunction[]): void {
     this.kernelPlan = null;
     this.kernel = null;
     if (!this.kernelOn) {
@@ -789,28 +796,31 @@ export class Vm implements Project {
       if (!javascript) {
         continue;
       }
-      table[index] = function* (entity, thread, args) {
+      // The kernel's answer, or null to run the function's own code.
+      const attempt = (thread: Thread, args: unknown[] | undefined): unknown => {
         // Leave room for the kernel's call chain inside the remaining recursion limit.
-        if (thread.depth + handle.depth < CALL_DEPTH_LIMIT) {
-          let numeric = true;
-          for (let at = 0; at < root.arity; at += 1) {
-            const raw = args?.[at];
-            const number = typeof raw === 'number' ? raw : cast.isNumber(raw) ? Number(raw) : NaN;
-            if (!Number.isFinite(number)) {
-              numeric = false;
-              break;
-            }
-          }
-          if (numeric) {
-            const result = handle.run(index, args ?? []);
-            if (result !== null) {
-              return result;
-            }
-            if (handle.isRetired(index)) {
-              table[index] = javascript;
-            }
-          }
+        if (thread.depth + handle.depth >= CALL_DEPTH_LIMIT) return null;
+        for (let at = 0; at < root.arity; at += 1) {
+          const raw = args?.[at];
+          const number = typeof raw === 'number' ? raw : cast.isNumber(raw) ? Number(raw) : NaN;
+          if (!Number.isFinite(number)) return null;
         }
+        return handle.run(index, args ?? []);
+      };
+      const plain = direct[index];
+      if (plain) {
+        direct[index] = (entity, thread, args) => {
+          const result = attempt(thread, args);
+          if (result !== null) return result;
+          if (handle.isRetired(index)) direct[index] = plain;
+          return plain(entity, thread, args);
+        };
+        continue;
+      }
+      table[index] = function* (entity, thread, args) {
+        const result = attempt(thread, args);
+        if (result !== null) return result;
+        if (handle.isRetired(index)) table[index] = javascript;
         return yield javascript(entity, thread, args);
       };
     }
@@ -898,7 +908,7 @@ export class Vm implements Project {
     this.liveCode?.install(built, factoryProgram.trace);
     built.scripts.forEach(body => this.traces.set(body, factoryProgram.trace));
     this.rememberFunctions(built.functions, input.functions);
-    this.installKernel(input, built.functions);
+    this.installKernel(input, built.functions, built.direct);
     this.rememberFunctions(built.functions, input.functions);
     const signatures = (script: RawBlock[][]) => new Map(script.map(stack => [stack[0]?.id, key(stack)]));
     let restarted = 0;
@@ -1278,6 +1288,7 @@ export class Vm implements Project {
     this.resetExecution();
     this.state = 'run';
     this.clock = 0;
+    this.errorsIgnoredUntil = 0;
     this.lastStoreFlush = 0;
     this.frame = 0;
     this.lastTime = null;
@@ -1635,7 +1646,7 @@ export class Vm implements Project {
       ?? blockOfError(stack, thread ? this.traces.get(thread.script.body) : undefined);
     const target = thread?.target ?? (targetId ? this.targetOf(targetId) : null);
     const sceneId = target?.sceneId ?? this.currentSceneId;
-    const calls = thread ? this.callsOf(thread) : [];
+    const calls = thread ? this.callsOf(thread, error) : [];
     return {
       message: error instanceof Error ? error.message : String(error),
       name: error instanceof Error ? error.name : typeof error,
@@ -1660,10 +1671,15 @@ export class Vm implements Project {
     };
   }
 
-  private callsOf(thread: Thread): Array<{ name: string; count: number }> {
+  private callsOf(thread: Thread, error: unknown): Array<{ name: string; count: number }> {
     const steps: Array<{ name: string; count: number }> = [];
-    for (const frame of thread.failedFrames ?? []) {
-      const name = this.functionOf.get(Object.getPrototypeOf(frame) as object);
+    const direct = thread.failedCalls?.error === error ? thread.failedCalls!.functions : [];
+    const prototypes = [
+      ...(thread.failedFrames ?? []).map((frame) => Object.getPrototypeOf(frame) as object),
+      ...direct.map((fn) => fn.prototype as object).reverse(),
+    ];
+    for (const prototype of prototypes) {
+      const name = this.functionOf.get(prototype);
       if (name === undefined) continue;
       const last = steps[steps.length - 1];
       if (last?.name === name) last.count += 1;

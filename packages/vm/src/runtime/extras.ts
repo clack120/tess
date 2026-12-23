@@ -5,7 +5,8 @@ import type { Vm } from './engine.ts';
 
 // Provide short aliases because Entry limits variable names to ten characters.
 export const EXTRA_VARIABLES = {
-  entropy: ['$ENTROPY'],
+  // Published works ask `$TESSVM == 1` whether the browser names below work.
+  entropy: ['$ENTROPY', '$TESSVM'],
   clipboard: ['$CLIPBOARD'],
   cursor: ['$CURSOR'],
   mouseLock: ['$MOUSE_LOCK', '$M_LOCK'],
@@ -15,6 +16,11 @@ export const EXTRA_VARIABLES = {
   scrollX: ['$SCROLL_X'],
   scrollY: ['$SCROLL_Y'],
 } as const;
+
+// A global variable a work reads to learn that it runs here and not on Entry.
+export function isRunnerFlag(raw: { name?: unknown; variableType?: unknown; object?: unknown }): boolean {
+  return (EXTRA_VARIABLES.entropy as readonly unknown[]).includes(raw.name) && raw.variableType !== 'list' && !raw.object;
+}
 
 export const SCROLL_MESSAGE = '$SCROLL';
 
@@ -105,7 +111,9 @@ export class Extras {
       }
     }
     // Set the runner flag before taking the snapshot so stopping does not clear it.
-    this.slots.get('entropy')?.setValue(1);
+    for (const variable of this.vm.variables) {
+      if (isRunnerFlag({ name: variable.name, variableType: variable.kind, object: variable.objectId })) variable.setValue(1);
+    }
     this.dirty.clear();
   }
 

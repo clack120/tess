@@ -17,7 +17,7 @@ import {
   type TextureSource,
   type RenderGroup,
 } from 'pixi.js';
-import { stage, type Entity, type Picture, type Stroke, type Target } from '../runtime/model.ts';
+import { stage, strokeWidth, type Entity, type Picture, type Stroke, type Target } from '../runtime/model.ts';
 import type { Renderer } from '../runtime/engine.ts';
 import { buildMask } from '../collision/mask-image.ts';
 import type { AlphaMask } from '../collision/mask.ts';
@@ -49,7 +49,18 @@ function routePixiFetch(): void {
   Assets.setPreferences?.({ preferWorkers: false });
   const base = DOMAdapter.get();
   DOMAdapter.set({ ...base, fetch: (url: RequestInfo, options?: RequestInit) =>
-    typeof url === 'string' ? fetchPixiAsset(url, options?.signal ?? undefined) : base.fetch(url, options) });
+    typeof url === 'string' ? fetchPixiAsset(url, options?.signal ?? undefined) : base.fetch(url, options),
+  createCanvas: (width?: number, height?: number) => withPageLang(base.createCanvas(width, height)) });
+}
+
+// Canvas text picks fallback fonts by the canvas's language. Entry draws on a canvas in the page and
+// inherits the page's; detached canvases have none, so they get it here.
+export function withPageLang<T>(canvas: T): T {
+  const lang = typeof document === 'undefined' ? '' : document.documentElement?.lang;
+  if (lang && typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement && !canvas.lang) {
+    canvas.lang = lang;
+  }
+  return canvas;
 }
 
 interface Ink {
@@ -72,6 +83,8 @@ interface Baked {
 // PIXI shares all loaded textures across runners on the same page.
 const bakedHolds = new Map<string, number>();
 const unloading = new Map<string, Promise<void>>();
+// Counts unloads: a batch built before one may still bind the unloaded texture.
+let bakeUnloads = 0;
 
 function holdBaked(src: string): void {
   src = new URL(src, document.baseURI).href;
@@ -86,6 +99,7 @@ function releaseBaked(src: string): void {
     return;
   }
   bakedHolds.delete(src);
+  bakeUnloads += 1;
   const job = Assets.unload(src).catch(() => undefined).then(() => {
     Assets.resolver.removeAlias(src);
     unloading.delete(src);
@@ -289,6 +303,8 @@ export class PixiRenderer implements Renderer {
   private readonly svgBaked = new Map<string, Baked>();
   private readonly rasterSources = new Map<string, string>();
   private readonly rebaking = new Map<string, object>();
+  private readonly retiredBakes: Baked[] = [];
+  private seenUnloads = 0;
   private preloadVersion = 0;
   private readonly warmedSources = new WeakSet<TextureSource>();
   private warmedPixels = 0;
@@ -554,8 +570,9 @@ export class PixiRenderer implements Renderer {
           entity.dirty = true;
         }
       }
-      // Release unused rasterizations so each resize does not leak another texture.
-      this.dropBaked(previous);
+      // Sprites hold the old texture until the next flush, and a resize draws before that,
+      // so it is released after the frame that drew its successor.
+      this.retiredBakes.push(previous);
     } catch (error) {
       if (!current()) return;
       console.warn('[entropy] 벡터 모양을 새 해상도로 다시 그리지 못했습니다', id, error);
@@ -863,7 +880,7 @@ export class PixiRenderer implements Renderer {
     this.loading.clear();
     this.rebaking.clear();
     // Unload shared textures only after the last runner releases them.
-    for (const baked of this.svgBaked.values()) {
+    for (const baked of [...this.svgBaked.values(), ...this.retiredBakes.splice(0)]) {
       this.dropBaked(baked);
     }
     this.svgBaked.clear();
@@ -1323,6 +1340,7 @@ export class PixiRenderer implements Renderer {
     this.overlay?.flush();
     this.drawInspection();
     if (this.redraw || this.groupChanged(this.app.stage.renderGroup)) this.draw();
+    for (const baked of this.retiredBakes.splice(0)) this.dropBaked(baked);
   }
 
   // Pixi queues changes made by entities, overlays, textures and nested cached
@@ -1358,10 +1376,21 @@ export class PixiRenderer implements Renderer {
     // A failed submission must remain pending even if Pixi consumed its queues.
     this.redraw = true;
     if (this.ready) this.updateSolidClear();
+    if (this.seenUnloads !== bakeUnloads) {
+      this.seenUnloads = bakeUnloads;
+      this.rebuildBatches(this.app.stage);
+    }
     this.app.renderer.render(this.app.stage);
     this.renderCount++;
     this.noteDrawn(this.app.stage.renderGroup);
     this.redraw = false;
+  }
+
+  // Pixi keeps binding every texture a batch was built with, even after its sprites moved to
+  // another one, so batches are rebuilt once a texture was unloaded.
+  private rebuildBatches(node: Container): void {
+    if (node.renderGroup) node.renderGroup.structureDidChange = true;
+    for (const child of node.children) this.rebuildBatches(child);
   }
 
   private restoreSolidClear(): void {
@@ -1921,7 +1950,7 @@ export class PixiRenderer implements Renderer {
               ...state.strokes,
               {
                 color: state.color,
-                thickness: state.thickness,
+                thickness: strokeWidth(state),
                 opacity: state.opacity,
                 points: state.path,
                 fill: which === 'paint',

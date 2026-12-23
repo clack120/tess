@@ -1,4 +1,5 @@
 // Compile blocks once into generators; yield only where Entry gives up the frame.
+import { mulNum, subNum } from '@entropy/core/entry-values';
 import { functionLabel } from '../runtime/save.ts';
 import { saveFunctionKind } from '@entropy/core';
 import { isBlock, parseScript, findFunctionDefine, functionBody, collectParams, type RawBlock, type FunctionEntry } from './blocks.ts';
@@ -70,7 +71,10 @@ const INPUT_CONTROL = new Set(['_if', 'if_else', 'repeat_basic', 'repeat_while_t
 const SPIN_LIMIT = 10_000_000;
 
 // Use a fixed depth limit because VM calls use frame stacks rather than Entry's JS stack.
-const CALL_DEPTH_LIMIT = 1000000;
+const CALL_DEPTH_LIMIT = 100_000;
+// How deep plain calls may nest on the JS stack.
+const DIRECT_CALL_DEPTH = 256;
+const NUMBER_LITERAL = /^\(?-?\d+(?:\.\d+)?\)?$/;
 
 type Kind = 'num' | 'str' | 'bool' | 'any';
 
@@ -135,6 +139,20 @@ function slotTrick(param: unknown): 'continue' | 'break' | null {
   return isBlock(inner) ? pick(LOOP_TRICKS, inner.type) ?? null : null;
 }
 
+// Blocks a value slot only starts: they wait, or steer the script around them.
+const UNPARKABLE = new Set([
+  'wait_second', 'wait_until_true', 'dialog_time', 'move_xy_time', 'locate_xy_time', 'locate_object_time',
+  'rotate_by_time', 'direction_relative_duration', 'message_cast_wait', 'ask_and_wait',
+  'sound_something_wait_with_block', 'sound_something_second_wait_with_block', 'sound_from_to_and_wait',
+  'read_text_wait_with_block', 'stop_repeat', 'continue_repeat', 'stop_object', 'restart_project', 'stop_run',
+]);
+
+// The browser refuses to play a loaded sound for an endless time, which works use to see that it is loaded.
+function playsSound(param: unknown): boolean {
+  return isBlock(param) && (param.type === 'sound_something_second_with_block' || param.type === 'sound_from_to' ||
+    param.params.some(playsSound));
+}
+
 // Keep carriers with other effects because Entry evaluates all input slots.
 function inertValue(param: unknown): boolean {
   if (!isBlock(param)) return true;
@@ -162,8 +180,12 @@ function carriedTrick(block: RawBlock): 'continue' | 'break' | null {
   return carried;
 }
 
-function hasCall(param: unknown): boolean {
-  return isBlock(param) && (param.type.startsWith('func_') || param.params.some(hasCall));
+// The result of arithmetic on two typed numbers, which works use to turn text into a number.
+function folded(operate: (a: number, b: number) => number, left: string, right: string): string | null {
+  if (!NUMBER_LITERAL.test(left) || !NUMBER_LITERAL.test(right)) return null;
+  const result = operate(Number(left.replace(/[()]/g, '')), Number(right.replace(/[()]/g, '')));
+  if (!Number.isFinite(result) || Object.is(result, -0)) return null;
+  return result < 0 ? `(${result})` : String(result);
 }
 
 export class Codegen {
@@ -189,6 +211,13 @@ export class Codegen {
   private keys: Set<number> | null = new Set();
 
   private paramSlots: Map<string, number> | null = null;
+  // Declared locals of the function being compiled, as JS bindings. Live code keeps them in an object.
+  private localNames: Map<string, string> | null = null;
+  // Functions that never yield run as plain calls instead of thread frames. The number is how many
+  // such calls nest inside; the limit bounds the JS stack.
+  private readonly direct = new Map<number, number>();
+  private readonly directSources = new Map<number, string>();
+  private callees: Set<number> | null = null;
   private loopDepth = 0;
   // Loops that can skip yielding need a spin guard.
   private readonly spinning: boolean[] = [];
@@ -236,8 +265,8 @@ export class Codegen {
   }
 
   *compileSteps(): Generator<void, CompiledProgram, unknown> {
-    for (const fn of this.input.functions) {
-      this.functionSources.push(yield* this.compileFunction(fn));
+    for (const index of this.functionOrder()) {
+      this.functionSources[index] = yield* this.compileFunction(this.input.functions[index]!, index);
       yield;
     }
     for (const [targetIndex, object] of this.input.objects.entries()) {
@@ -279,10 +308,55 @@ export class Codegen {
     return { source: yield* this.emitModule(), plans: this.plans, unknown: this.unknown, keys: this.keys, trace: this.trace };
   }
 
+  // Callees first, so a caller knows which of them never yield. Members of a cycle see each other
+  // unsettled and stay thread frames, which keeps recursion off the JS stack.
+  private functionOrder(): number[] {
+    const functions = this.input.functions;
+    if (this.input.liveEditing) return functions.map((_, index) => index);
+    const order: number[] = [];
+    const seen = new Set<number>();
+    for (let root = 0; root < functions.length; root++) {
+      if (seen.has(root)) continue;
+      seen.add(root);
+      const path = [{ index: root, calls: this.callsIn(root) }];
+      while (path.length) {
+        const top = path[path.length - 1]!;
+        const next = top.calls.pop();
+        if (next === undefined) order.push(path.pop()!.index);
+        else if (!seen.has(next)) {
+          seen.add(next);
+          path.push({ index: next, calls: this.callsIn(next) });
+        }
+      }
+    }
+    return order;
+  }
+
+  private callsIn(index: number): number[] {
+    const calls = new Set<number>();
+    const open: unknown[] = [...this.definition(this.input.functions[index]!) ?? []];
+    while (open.length) {
+      const block = open.pop();
+      if (!isBlock(block)) continue;
+      const callee = block.type.startsWith('func_') ? this.funcIndex.get(block.type.slice('func_'.length)) : undefined;
+      if (callee !== undefined) calls.add(callee);
+      for (const param of block.params) open.push(param);
+      for (const stack of block.statements ?? []) for (const inner of stack ?? []) open.push(inner);
+    }
+    return [...calls];
+  }
+
+  // Whether reading this value may call a function that yields.
+  private hasCall(param: unknown): boolean {
+    if (!isBlock(param)) return false;
+    if (param.type.startsWith('func_') && !this.direct.has(this.funcIndex.get(param.type.slice('func_'.length)) ?? -1)) return true;
+    return param.params.some((inner) => this.hasCall(inner));
+  }
+
   // Store a clicked reporter's value in th.state.result for inspection.
   compileProbe(block: RawBlock): string {
-    for (const fn of this.input.functions) {
-      this.functionSources.push(this.finish(this.compileFunction(fn)));
+    for (const index of this.functionOrder()) {
+      this.functionSources[index] = this.finish(this.compileFunction(this.input.functions[index]!, index));
     }
     const result = this.value(block);
     this.bodies.push(`function* (e, th) {\n  th.state.result = ${result.code};\n}`);
@@ -290,8 +364,8 @@ export class Codegen {
   }
 
   compileStackProbe(stack: RawBlock[]): string {
-    for (const fn of this.input.functions) {
-      this.functionSources.push(this.finish(this.compileFunction(fn)));
+    for (const index of this.functionOrder()) {
+      this.functionSources[index] = this.finish(this.compileFunction(this.input.functions[index]!, index));
     }
     this.bodies.push(`function* (e, th) {\n${this.finish(this.compileStack(stack))}}`);
     return this.finish(this.emitModule());
@@ -302,11 +376,12 @@ export class Codegen {
   private *moduleParts(): Generator<string> {
     yield '"use strict";\nconst O = R.ops, V = R.variables, T = R.targets, C = R.cast, L = R.functionLocalDefaults;\nconst n = C.num, s = C.str, b = C.bool, nf = C.field;';
     if (this.needsBlockCounts) yield `\nconst B = ${literal(blockCounts(this.input))};`;
-    yield '\nconst F = [];';
+    yield '\nconst F = [], FP = [];';
+    for (const [index, source] of this.directSources) yield `\nFP[${index}] = ${source};`;
     for (const [index, source] of this.functionSources.entries()) yield `\nF[${index}] = ${source};`;
     yield '\nreturn { scripts: [\n';
     for (const [index, body] of this.bodies.entries()) yield (index ? ',\n' : '') + body;
-    yield '\n], functions: F';
+    yield '\n], functions: F, direct: FP';
     if (this.input.liveEditing) {
       yield ', blocks: {';
       let separator = '';
@@ -375,7 +450,7 @@ export class Codegen {
     return this.definitions.get(fn)!;
   }
 
-  private *compileFunction(fn: FunctionEntry): Generator<void, string, unknown> {
+  private *compileFunction(fn: FunctionEntry, index: number): Generator<void, string, unknown> {
     const saving = saveFunctionKind(functionLabel(fn.content));
     const stack = this.definition(fn);
     const define = stack?.[0];
@@ -392,9 +467,15 @@ export class Codegen {
     const previousLoopDepth = this.loopDepth;
     this.loopDepth = 0;
 
-    const locals = (fn.localVariables ?? [])
-      .map((local) => `[${literal(text(local.id))}]: R.functionLocalDefaults[${literal(text(local.id))}]`)
-      .join(', ');
+    const ids = [...new Set((fn.localVariables ?? []).map((local) => text(local.id)))];
+    let locals = '';
+    if (this.input.liveEditing) {
+      locals = `  const L = {${ids.map((id) => `[${literal(id)}]: R.functionLocalDefaults[${literal(id)}]`).join(', ')}};\n`;
+    } else {
+      this.localNames = new Map(ids.map((id, at) => [id, `lv${at}`]));
+      if (ids.length) locals = `  let ${ids.map((id, at) => `lv${at} = L[${literal(id)}]`).join(', ')};\n`;
+    }
+    this.callees = new Set();
     const previousLabel = this.funcLabel;
     this.funcLabel = 'fn';
     const statements = functionBody(stack!);
@@ -412,14 +493,31 @@ export class Codegen {
         `    if (!asynchronous) { const again = th.suspensions;\n    ${result};\n` +
         `    if (th.suspensions !== again) yield 2;\n    } }\n`
       : '';
+    const callees = this.callees;
+    this.callees = null;
+    this.localNames = null;
+    const kind = returnsValue ? 'finishes' : 'procedure';
+    const nested = Math.max(0, ...[...callees].map((callee) => this.direct.get(callee) ?? 0)) + 1;
+    if (!this.input.liveEditing && saving !== 'wait' && !(empty && (returnsValue || !saving)) &&
+      nested <= DIRECT_CALL_DEPTH && !/\byield\b/.test(body + result)) {
+      this.paramSlots = null;
+      this.loopDepth = previousLoopDepth;
+      this.direct.set(index, nested);
+      this.directSources.set(index, this.marker(define) + `function (e, th, P) {\n` +
+        `  if (th.depth >= ${CALL_DEPTH_LIMIT}) return O.overflow();\n` +
+        `  try {\n${saving ? '  O.saveStore();\n' : ''}${locals}  fn: {\n${body}  }\n` +
+        (returnsValue ? `  return ${result};\n` : '') +
+        `  } catch (x) { th.failedIn(F[${index}], x); throw x; }\n}`);
+      return `((g) => { g.prototype.${kind} = true; return g; })(function* (e, th, P) { return FP[${index}](e, th, P); })`;
+    }
     // On pause, finish skips the value function body and evaluates its return expression.
     let source =
       `function* (e, th, P) {\n` +
-      `  if (th.depth >= ${CALL_DEPTH_LIMIT}) throw new RangeError('함수 호출이 너무 깊습니다 (끝나지 않는 재귀)');\n` +
+      `  if (th.depth >= ${CALL_DEPTH_LIMIT}) return O.overflow();\n` +
       `  th.depth += 1;\n` +
       `  try {\n` +
       (saving === 'wait' ? '  yield* O.saveStoreWait();\n' : saving === 'async' ? '  O.saveStore();\n' : '') +
-      `  const L = {${locals}};\n` +
+      locals +
       (this.input.liveEditing ? '  const ctx = { entity: e, params: P, locals: L };\n' : '');
     const liveExit = this.input.liveEditing ? ' && x !== R.liveCode.exit' : '';
     const syncEntity = this.input.liveEditing ? '  e = ctx.entity;\n' : '';
@@ -433,7 +531,7 @@ export class Codegen {
     this.paramSlots = null;
     this.loopDepth = previousLoopDepth;
     // Mark the prototype once to avoid extra work on each call.
-    return this.marker(define) + `((g) => { g.prototype.${returnsValue ? 'finishes' : 'procedure'} = true; return g; })(${source})`;
+    return this.marker(define) + `((g) => { g.prototype.${kind} = true; return g; })(${source})`;
   }
 
   // Ending a function executor leaves its caller alive and still evaluates its return expression.
@@ -468,8 +566,11 @@ export class Codegen {
   }
 
   private *compileStatement(block: RawBlock, ind: string): Generator<void, string, unknown> {
-    const body = yield* this.statementCode(block, ind);
-    if (!body || INPUT_CONTROL.has(block.type) || !hasCall(block)) return body;
+    let body = yield* this.statementCode(block, ind);
+    if (body && !block.statements?.length && block.params.some(playsSound)) {
+      body = `${ind}try {\n${body}${ind}} catch (x) { if (!O.errorIgnored(x)) throw x; }\n`;
+    }
+    if (!body || INPUT_CONTROL.has(block.type) || !this.hasCall(block)) return body;
     return `${ind}do { const evaluation = th.asyncCalls;\n${body}` +
       `${ind}if (th.asyncCalls !== evaluation) { const repeat = R.state === 'pause'; yield 2; if (repeat) continue; }\n` +
       `${ind}break;\n${ind}} while (true);\n`;
@@ -616,7 +717,7 @@ export class Codegen {
           return line(this.trickCode(trick));
         }
         const condition = this.liveCheck(block.id, this.bool(p[0]));
-        return hasCall(p[0]) || this.input.liveEditing
+        return this.hasCall(p[0]) || this.input.liveEditing
           ? line(`while (true) { const before = th.asyncCalls; const ready = ${condition}; if (th.asyncCalls !== before) { yield 2; if (ready) break; } else if (ready) break; else yield 0; }`)
           : line(`while (!(${condition})) { yield 0; }`);
       }
@@ -728,7 +829,7 @@ export class Codegen {
       case 'set_visible_speech_to_text':
         return line(`O.showSpeechText(${this.field(p[0] ?? 'SHOW')} === 'SHOW');`);
       case 'set_func_variable':
-        return line(`O.setLocalVariable(L, ${this.funcVarKey(p[0])}, ${this.raw(p[1])});`);
+        return line(`${this.setLocal(p[0], this.raw(p[1]))};`);
 
       case 'text_write':
         return line(`e.setText(${this.str(p[0])});`);
@@ -855,8 +956,31 @@ export class Codegen {
           return this.callFunction(block, ind, false).code;
         }
         this.note(block.type);
-        return line(comment(block.type));
+        // Entry reads every slot before it runs a block, so statements parked in one still run.
+        return line(comment(block.type)) + p.filter((param) => !inertValue(param) || this.isParked(param))
+          .map((param) => line(`${this.raw(param)};`)).join('');
     }
+  }
+
+  private isParked(param: unknown): boolean {
+    return isBlock(param) && (param.type === 'function_field_string' || param.type === 'function_field_boolean');
+  }
+
+  // Entry runs a statement block found in a value slot while reading the slot, which then holds undefined.
+  private parkedStatement(block: RawBlock): Value | null {
+    if (block.statements?.some((stack) => stack?.length) || UNPARKABLE.has(block.type) || carriedTrick(block)) return null;
+    const seen = this.unknown.get(block.type);
+    const steps = this.statementCode(block, '');
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    const code = step.value;
+    const known = this.unknown.get(block.type) === seen;
+    if (seen === undefined) this.unknown.delete(block.type); else this.unknown.set(block.type, seen);
+    // A script cannot be left from inside an expression.
+    if (!known || /\b(return|break|continue)\b/.test(code.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) return null;
+    return /\byield\b/.test(code)
+      ? { code: `(yield* (function* () {\n${code}})())`, kind: 'any' }
+      : { code: `(() => {\n${code}})()`, kind: 'any' };
   }
 
   // Outside loops, input flow control unwinds calls and yields or ends the script.
@@ -884,7 +1008,7 @@ export class Codegen {
 
   private *repeatBasic(block: RawBlock, ind: string): Generator<void, string, unknown> {
     const value = this.num(block.params[0]);
-    const count = hasCall(block.params[0]) ? this.inputBoundary(value) : value;
+    const count = this.hasCall(block.params[0]) ? this.inputBoundary(value) : value;
     const depth = this.loopDepth;
     const varName = `i${depth}`;
     this.loopDepth += 1;
@@ -906,7 +1030,7 @@ export class Codegen {
     const until = text(block.params[1] ?? 'until') === 'until';
     const condition = until ? `!(${this.bool(block.params[0])})` : this.bool(block.params[0]);
     const checked = this.liveCheck(block.id, condition);
-    const input = hasCall(block.params[0]) || this.input.liveEditing ? this.inputBoundary(checked) : checked;
+    const input = this.hasCall(block.params[0]) || this.input.liveEditing ? this.inputBoundary(checked) : checked;
     return yield* this.loop(`while (${input}) {`, block.statements?.[0] ?? [], ind, false, block.id);
   }
 
@@ -919,7 +1043,7 @@ export class Codegen {
   // Async conditions select a branch now and enter its blocks on the next executor update.
   private condition(param: unknown): string {
     const value = this.bool(param);
-    return hasCall(param) ? this.inputBoundary(value) : value;
+    return this.hasCall(param) ? this.inputBoundary(value) : value;
   }
 
   private inputBoundary(expression: string): string {
@@ -1063,6 +1187,12 @@ export class Codegen {
 
   private funcVarKey(param: unknown): string {
     return literal(text(param));
+  }
+
+  private setLocal(param: unknown, value: string): string {
+    const name = this.localNames?.get(text(param));
+    if (name) return `${name} = ${value}`;
+    return `O.setLocalVariable(${this.localNames ? '{}' : 'L'}, ${this.funcVarKey(param)}, ${value})`;
   }
 
   private value(param: unknown): Value {
@@ -1303,7 +1433,7 @@ export class Codegen {
       case 'get_cluster_centriod_value': return { code: `O.clusterCentroid(${this.num(p[0])}, ${literal(p[1] ?? null)})`, kind: 'any' };
       case 'set_func_variable':
         // Entry executes this statement in value slots, then returns undefined.
-        return { code: `O.setLocalVariable(L, ${this.funcVarKey(p[0])}, ${this.raw(p[1])})`, kind: 'any' };
+        return { code: `(${this.setLocal(p[0], this.raw(p[1]))}, undefined)`, kind: 'any' };
       case 'test_result':
         return { code: 'O.learningClass()', kind: 'str' };
       case 'get_regression_accuracy':
@@ -1320,6 +1450,10 @@ export class Codegen {
         return { code: '(yield* O.microphoneVolume())', kind: 'num' };
       case 'get_func_variable':
         // Entry.Func.getValue falls back to zero for absent or falsy local values.
+        if (this.localNames) {
+          const name = this.localNames.get(text(p[0]));
+          return name ? { code: `(${name} || 0)`, kind: 'any' } : { code: '0', kind: 'any' };
+        }
         return { code: `(Object.hasOwn(L, ${this.funcVarKey(p[0])}) ? L[${this.funcVarKey(p[0])}] || 0 : 0)`, kind: 'any' };
 
       case 'text_read':
@@ -1361,6 +1495,13 @@ export class Codegen {
         // Entry evaluates the child, but looks up the original dropdown field.
         return { code: `O.soundDuration(e, ${isBlock(p[1]) ? `(${this.raw(p[1])}, undefined)` : this.field(p[1])})`, kind: 'any' };
 
+      // A function header's slot has no effect of its own: its two slots are read and it holds undefined.
+      case 'function_field_string':
+      case 'function_field_boolean': {
+        const reads = [p[0], p[1]].filter(isBlock).map((param) => this.raw(param));
+        return reads.length ? { code: `(${reads.join(', ')}, undefined)`, kind: 'any' } : NULL_VALUE;
+      }
+
       default: {
         const expansion = expansionBlock(block.type);
         if (expansion) {
@@ -1382,6 +1523,8 @@ export class Codegen {
         if (RESERVED_PARAM.test(block.type)) {
           return NULL_VALUE;
         }
+        const parked = this.parkedStatement(block);
+        if (parked) return parked;
         this.note(block.type);
         return NULL_VALUE;
       }
@@ -1399,9 +1542,9 @@ export class Codegen {
     const r = this.num(right);
     switch (operator) {
       case 'MINUS':
-        return { code: `C.subNum(${l}, ${r})`, kind: 'num' };
+        return { code: folded(subNum, l, r) ?? `C.subNum(${l}, ${r})`, kind: 'num' };
       case 'MULTI':
-        return { code: `C.mulNum(${l}, ${r})`, kind: 'num' };
+        return { code: folded(mulNum, l, r) ?? `C.mulNum(${l}, ${r})`, kind: 'num' };
       default:
         return { code: `C.divNum(${l}, ${r})`, kind: 'num' };
     }
@@ -1436,6 +1579,11 @@ export class Codegen {
     if (!asValue && this.definition(this.input.functions[index]!)?.[0]?.type === 'function_create_value') return { code: '' };
     // Preserve empty argument slots so later arguments keep their declaration indices.
     const args = block.params.map((param) => this.raw(param));
+    if (this.direct.has(index)) {
+      this.callees?.add(index);
+      const code = `FP[${index}](e, th, [${args.join(', ')}])`;
+      return { code: asValue ? code : `${ind}${code};\n` };
+    }
     // Yield calls onto the thread's stack so recursion does not grow the JS stack.
     const inputs = `[${args.join(', ')}]`;
     const frame = `${this.input.liveEditing ? 'R.liveCode.functions' : 'F'}[${index}](e, th, ${inputs})`;
