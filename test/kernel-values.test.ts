@@ -144,7 +144,7 @@ test('literal increments preserve Entry normalization and stored decimal places'
   for (const [current, increment, expected] of [
     [0, '-1.20', '-1.2'], [0, '1.200', '1.2'], [0, '0.100', '0.100'],
     [0, '01.200', '1.200'], [0, '1.2e3', '1200'], [0, '01.2e3', '1200.000'],
-    ['0.000', '1.200', '1.200'], ['1.200', '-1.20', '0.000'],
+    ['0.000', '1.200', '1.200'], ['1.200', '-1.20', '0.0'],
     [0, '1.2e-10', '0.00000'], ['0.00000', 1, '1.00000'], ['1e+21', 1, '1e+21'],
   ] as const) {
     const vms = pair(`var total = ${JSON.stringify(current)}

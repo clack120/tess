@@ -99,7 +99,7 @@ test('number option and retrain blocks execute with the saved tableData and surv
   const b = (id: string, type: string, params: unknown[] = []) => ({ id, type, params, statements: [] });
   const vm = new Vm();
   vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [],
-    variables: [{ id: 'out', name: 'out', value: '' }],
+    variables: [{ id: 'out', name: 'out', value: '-' }],
     tables: [{ id: 't', fields: ['x', 'class'], data: [[0, 'a'], [10, 'b']] }],
     learning: { type: 'number', isActive: true, url: 'learning/models/u/m/1', trainParam: { neighbors: 1 },
       tableData: { id: 't', fieldsInfo: [{}, {}], select: [[0], [1]] } },
@@ -107,7 +107,7 @@ test('number option and retrain blocks execute with the saved tableData and surv
       b('option', 'set_number_learning_option_k', [2]), b('train', 'retrain_model'),
       b('answer', 'set_variable', ['out', b('predict', 'get_number_learning_predict_1', [null, 9])])]] }] } as never);
   vm.start();
-  for (let i = 0; i < 20 && !vm.variables[0]!.value; i++) { vm.tick(); await new Promise(resolve => setTimeout(resolve, 0)); }
+  for (let i = 0; i < 20 && vm.variables[0]!.value === '-'; i++) { vm.tick(); await new Promise(resolve => setTimeout(resolve, 0)); }
   assert.equal(vm.variables[0]!.value, 'b');
   assert.equal(vm.unknownBlocks.size, 0);
   assert.deepEqual(vm.errors, []);
@@ -153,14 +153,14 @@ test('all numeric learning reporters evaluate alternating inputs and class/optio
     ['get_number_learning_predict', []], ['is_number_learning_group', ['a']], ['get_number_learning_predict_param', ['a','count']],
   ] as Array<[string, string[]]>) {
     const id = `${prefix}_${n}`;
-    variables.push({ id, name:id, value:'' });
+    variables.push({ id, name:id, value:'-' });
     blocks.push(b('set_'+id,'set_variable',[id,b('report_'+id,id,[...row(n),...extra])]));
   }
   const vm = new Vm();
   vm.load({ scenes:[{id:'s',name:'s'}],variables,messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[blocks]}], learning:{type:'number',url:'learning/models/u/m/1'} } as never);
   vm.numberLearning = new NumberLearning({type:'number',url:'learning/models/u/m/1'},(async()=>Response.json(sixModel)) as typeof fetch);
   vm.start();
-  for (let i=0; i<200 && vm.variables.at(-1)!.value === ''; i++) { vm.tick(); await new Promise(resolve=>setTimeout(resolve,0)); }
+  for (let i=0; i<200 && vm.variables.at(-1)!.value === '-'; i++) { vm.tick(); await new Promise(resolve=>setTimeout(resolve,0)); }
   for (let n=1;n<=6;n++) {
     const value = (name:string) => vm.variables.find(v=>v.id===`${name}_${n}`)!.value;
     assert.equal(value('get_number_learning_predict'),'a');
@@ -190,13 +190,13 @@ test('stopping a pending number prediction prevents the old script from continui
   const vm = new Vm();
   let release!: (value:Response)=>void;
   const gate = new Promise<Response>(resolve=> {release=resolve});
-  vm.load({scenes:[{id:'s',name:'s'}],variables:[{id:'out',name:'out',value:''}],messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[[b('start','when_run_button_click'),b('set','set_variable',['out',b('predict','get_number_learning_predict_1',[null,0])])]]}],learning:{type:'number',url:'learning/models/u/m/1'}} as never);
+  vm.load({scenes:[{id:'s',name:'s'}],variables:[{id:'out',name:'out',value:'-'}],messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[[b('start','when_run_button_click'),b('set','set_variable',['out',b('predict','get_number_learning_predict_1',[null,0])])]]}],learning:{type:'number',url:'learning/models/u/m/1'}} as never);
   vm.numberLearning = new NumberLearning({type:'number',url:'learning/models/u/m/1'},(async()=>gate) as typeof fetch);
   vm.start();vm.tick();vm.stop();release(Response.json(model));
   await new Promise(resolve=>setTimeout(resolve,0));vm.tick();
-  assert.equal(vm.variables[0]!.value,'');
+  assert.equal(vm.variables[0]!.value,'-');
   vm.start();
-  for(let i=0;i<30 && vm.variables[0]!.value==='';i++){vm.tick();await new Promise(resolve=>setTimeout(resolve,0))}
+  for(let i=0;i<30 && vm.variables[0]!.value==='-';i++){vm.tick();await new Promise(resolve=>setTimeout(resolve,0))}
   assert.equal(vm.variables[0]!.value,'a');
   assert.deepEqual(vm.errors,[]);
 });
@@ -206,10 +206,10 @@ test('number learning dropdown fields are read as fields, not evaluated as input
   const b = (id:string,type:string,params:unknown[]=[]) => ({id,type,params,statements:[]});
   const vm = new Vm();
   const asBlock = b('literal','text',['a']);
-  vm.load({scenes:[{id:'s',name:'s'}],variables:[{id:'out',name:'out',value:''}],messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[[b('start','when_run_button_click'),b('set','set_variable',['out',b('predict','is_number_learning_group_1',[null,0,asBlock])])]]}],learning:{type:'number',url:'learning/models/u/m/1'}} as never);
+  vm.load({scenes:[{id:'s',name:'s'}],variables:[{id:'out',name:'out',value:'-'}],messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[[b('start','when_run_button_click'),b('set','set_variable',['out',b('predict','is_number_learning_group_1',[null,0,asBlock])])]]}],learning:{type:'number',url:'learning/models/u/m/1'}} as never);
   vm.numberLearning = new NumberLearning({type:'number',url:'learning/models/u/m/1'},(async()=>Response.json(model)) as typeof fetch);
   vm.start();
-  for(let i=0;i<30 && vm.variables[0]!.value==='';i++){vm.tick();await new Promise(resolve=>setTimeout(resolve,0))}
+  for(let i=0;i<30 && vm.variables[0]!.value==='-';i++){vm.tick();await new Promise(resolve=>setTimeout(resolve,0))}
   assert.equal(vm.variables[0]!.value,false);
   assert.deepEqual(vm.errors,[]);
 });
@@ -220,10 +220,10 @@ test('numeric inputs use Entry parseFloat conversion while class dropdown compar
   const vm = new Vm();
   const numericModel: NumberModel = { data:[[0],[2],[4]], labels:[0,1,1], minVector:[0], maxVector:[4], neighbors:1, numLabels:2 };
   const input = b('input','text',['2tail']);
-  vm.load({scenes:[{id:'s',name:'s'}],variables:[{id:'name',name:'name',value:''},{id:'match',name:'match',value:''}],messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[[b('start','when_run_button_click'),b('setName','set_variable',['name',b('predict','get_number_learning_predict_1',[null,input])]),b('setMatch','set_variable',['match',b('check','is_number_learning_group_1',[null,input,1])])]]}],learning:{type:'number',url:'learning/models/u/m/1'}} as never);
+  vm.load({scenes:[{id:'s',name:'s'}],variables:[{id:'name',name:'name',value:'-'},{id:'match',name:'match',value:'-'}],messages:[],functions:[],objects:[{id:'o',name:'o',scene:'s',entity:{},script:[[b('start','when_run_button_click'),b('setName','set_variable',['name',b('predict','get_number_learning_predict_1',[null,input])]),b('setMatch','set_variable',['match',b('check','is_number_learning_group_1',[null,input,1])])]]}],learning:{type:'number',url:'learning/models/u/m/1'}} as never);
   vm.numberLearning = new NumberLearning({type:'number',url:'learning/models/u/m/1'},(async()=>Response.json(numericModel)) as typeof fetch);
   vm.start();
-  for(let i=0;i<30 && vm.variables[1]!.value==='';i++){vm.tick();await new Promise(resolve=>setTimeout(resolve,0))}
+  for(let i=0;i<30 && vm.variables[1]!.value==='-';i++){vm.tick();await new Promise(resolve=>setTimeout(resolve,0))}
   assert.equal(vm.variables[0]!.value,'1');
   assert.equal(vm.variables[1]!.value,false);
   assert.deepEqual(vm.errors,[]);

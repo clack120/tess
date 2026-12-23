@@ -193,7 +193,7 @@ test('mouse position blocks round to tenths while pointer state stays precise', 
 
 test('replace evaluates input, old text, then replacement as Entry does', () => {
   for (const kernel of [false, true]) for (const wait of ['', 'wait 0']) {
-    const compiled = compileProject(`var order = ""
+    const compiled = compileProject(`var order = "-"
 var result = ""
 function original():
   order = join(order, "S")
@@ -220,14 +220,14 @@ end`);
     vm.load(compiled.project as never); vm.start();
     for (let i = 0; i < 20; i++) vm.tick();
     assert.deepEqual(vm.errors, []);
-    assert.equal(vm.variables.find(v => v.name === 'order')!.value, 'SON');
+    assert.equal(vm.variables.find(v => v.name === 'order')!.value, '-SON');
     assert.equal(vm.variables.find(v => v.name === 'result')!.value, 'xbc');
   }
 });
 
 test('directional movement evaluates its angle before its distance, including yielded calls', () => {
   for (const wait of ['', 'wait 0']) for (const kernel of [false, true]) {
-    const compiled = compileProject(`var order = ""
+    const compiled = compileProject(`var order = "-"
 var amount = 2
 function heading() do
   order = order + "A"
@@ -250,7 +250,7 @@ end`);
     vm.load(compiled.project as never); vm.start();
     for (let frame = 0; frame < 10; frame++) vm.tick();
     assert.deepEqual(vm.errors, []);
-    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, 'ADAD');
+    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, '-ADAD');
     assert.equal(vm.targets[0]!.entity.x, 20);
     assert.equal(vm.targets[0]!.entity.y, 0);
   }
@@ -258,7 +258,7 @@ end`);
 
 test('failed directional movement inputs preserve Entry evaluation order and error context', () => {
   for (const failure of ['angle', 'distance', 'conversion']) for (const kernel of [false, true]) {
-    const compiled = compileProject(`var order = ""
+    const compiled = compileProject(`var order = "-"
 var after = 0
 var raw = 0
 function heading() do
@@ -287,8 +287,8 @@ end`);
     assert.equal(vm.errors[0]!.blockType, failure === 'conversion' ? 'move_to_angle' : 'char_at');
     if (failure !== 'conversion') assert.deepEqual(vm.errors[0]!.inputs!.index, { type: 'number', value: 4 });
     assert.ok(vm.errors[0]!.stack); assert.ok(vm.errors[0]!.snapshot);
-    assert.equal(orderBeforeStop, failure === 'angle' ? 'A' : 'AD');
-    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, '');
+    assert.equal(orderBeforeStop, failure === 'angle' ? '-A' : '-AD');
+    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, '-');
     assert.equal(vm.variables.find((item) => item.name === 'after')!.value, 0);
     assert.equal(vm.targets[0]!.entity.x, 0);
     assert.equal(vm.targets[0]!.entity.y, 0);
@@ -1908,7 +1908,7 @@ end`,
   );
   const counted = Number(machine.variables.find((v) => v.name === '센횟수')!.getValue());
   assert.ok(counted > 1, `다른 스크립트가 멈춰 섰습니다: ${counted}`);
-  assert.equal(translated(machine), '', '아직 답이 오지 않았습니다');
+  assert.equal(translated(machine), '0', '아직 답이 오지 않았습니다');
   release('안녕하세요');
   for (let i = 0; i < 3; i += 1) {
     machine.tick();

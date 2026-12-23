@@ -578,7 +578,9 @@ export class Vm implements Project {
       }
       variable.isCloud = Boolean(raw.isCloud);
       variable.isRealTime = Boolean(raw.isRealTime);
-      variable.value = (raw.value as string | number) ?? 0;
+      // Entry's Variable keeps a number for numeric text and 0 for an empty value.
+      const initial = cast.parseNumber(raw.value);
+      variable.value = typeof initial === 'number' ? initial : (raw.value || 0) as VariableValue;
       const initialArray = (raw.array as Array<{ data: string | number }>) ?? [];
       variable.array = (variable.isList ? initialArray.slice(-this.listLimit) : initialArray).map((item) => ({
         data: item.data,

@@ -147,7 +147,7 @@ test('list membership stops on null or undefined items as in Entry', () => {
 
 test('list insertion evaluates data before its index, including across a yielded frame', () => {
   for (const wait of ['', 'wait 0']) for (const kernel of [false, true]) {
-    const compiled = compileProject(`var order = ""
+    const compiled = compileProject(`var order = "-"
 var after = 0
 list items = ["A", "B"]
 function data() do
@@ -171,7 +171,7 @@ end`);
     vm.load(compiled.project as never); vm.start();
     for (let frame = 0; frame < 10; frame++) vm.tick();
     assert.deepEqual(vm.errors, []);
-    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, 'DIDI');
+    assert.equal(vm.variables.find((item) => item.name === 'order')!.value, '-DIDI');
     assert.equal(vm.variables.find((item) => item.name === 'after')!.value, '1');
     assert.deepEqual(vm.variables.find((item) => item.name === 'items')!.array.map((item) => item.data), ['X', 'X', 'A', 'B']);
   }

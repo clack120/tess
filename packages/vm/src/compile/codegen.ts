@@ -127,16 +127,20 @@ function comment(type: string): string {
   return `/* ${String(type).replace(/[^\w.-]+/g, ' ').slice(0, 60)} */`;
 }
 
-// Entry executes flow blocks in inputs before reaching the parent block.
-const LOOP_TRICKS: Record<string, 'continue' | 'break'> = {
-  continue_repeat: 'continue',
-  stop_repeat: 'break',
-};
+// What Entry's `breakLoop` and `continueLoop` return, which a value slot then holds.
+const LOOP_CONTROLS: Record<string, number> = { stop_repeat: 3, continue_repeat: 2 };
 
-function slotTrick(param: unknown): 'continue' | 'break' | null {
-  if (!isBlock(param) || param.type !== 'boolean_not') return null;
-  const inner = param.params?.[1];
-  return isBlock(inner) ? pick(LOOP_TRICKS, inner.type) ?? null : null;
+function controlValue(param: unknown): number | undefined {
+  return isBlock(param) ? pick(LOOP_CONTROLS, param.type) : undefined;
+}
+
+function holdsControl(param: unknown): boolean {
+  return controlValue(param) !== undefined || isBlock(param) && (param.params ?? []).some(holdsControl);
+}
+
+function withControlValues(param: unknown): unknown {
+  if (!isBlock(param)) return param;
+  return controlValue(param) ?? { ...param, params: (param.params ?? []).map(withControlValues) };
 }
 
 // Blocks a value slot only starts: they wait, or steer the script around them.
@@ -157,21 +161,6 @@ function inertValue(param: unknown): boolean {
     return false;
   }
   return (param.params ?? []).every(inertValue);
-}
-
-// Execute an input's flow control without running or reporting the unreachable carrier block.
-function carriedTrick(block: RawBlock): 'continue' | 'break' | null {
-  if ((block.statements?.length ?? 0) > 0) return null;
-  let carried: 'continue' | 'break' | null = null;
-  for (const param of block.params ?? []) {
-    const trick = isBlock(param) ? pick(LOOP_TRICKS, param.type) : undefined;
-    if (trick) {
-      carried = trick;
-      continue;
-    }
-    if (!inertValue(param)) return null;
-  }
-  return carried;
 }
 
 // The result of arithmetic on two typed numbers, which works use to turn text into a number.
@@ -217,6 +206,8 @@ export class Codegen {
   // The script being compiled calls one: a block that fails right after is skipped, not fatal.
   private guarded = false;
   private loopDepth = 0;
+  // Inside an `if` of a script and outside loops: whether a loop control leaves it.
+  private outerIf: boolean | null = null;
   // Loops that can skip yielding need a spin guard.
   private readonly spinning: boolean[] = [];
   // Ending a function executor jumps to this label.
@@ -586,7 +577,7 @@ export class Codegen {
     if (body && this.guarded && !block.statements?.length) {
       body = `${ind}try {\n${body}${ind}} catch (x) { if (!O.errorIgnored(x)) throw x; }\n`;
     }
-    if (!body || INPUT_CONTROL.has(block.type) || !this.hasCall(block)) return body;
+    if (!body || INPUT_CONTROL.has(block.type) || !this.hasCall(block) || block.params.some(holdsControl)) return body;
     return `${ind}do { const evaluation = th.asyncCalls;\n${body}` +
       `${ind}if (th.asyncCalls !== evaluation) { const repeat = R.state === 'pause'; yield 2; if (repeat) continue; }\n` +
       `${ind}break;\n${ind}} while (true);\n`;
@@ -596,10 +587,17 @@ export class Codegen {
     const p = block.params;
     const line = (code: string) => `${ind}${code}\n`;
 
-    // Check flow carriers first because input control can prevent the parent block from running.
-    const carried = carriedTrick(block);
-    if (carried) {
-      return line(this.trickCode(carried));
+    // A loop control in a slot pops the call stack while the block that holds it still runs. A block that
+    // finishes goes on after the loop; one that waits lost its place, so the loop goes round at once.
+    if (!block.statements?.length && p.some(holdsControl)) {
+      const plain = { ...block, params: p.map(withControlValues) };
+      const own = this.probe(plain, ind);
+      const finishes = own !== null && (!/\byield\b/.test(own) || block.type.startsWith('func_')) ||
+        (block.type === 'wait_until_true' && controlValue(p[0]) !== undefined);
+      const go = this.unwind(finishes ? 'leave' : 'again');
+      if (!go) return own ?? (yield* this.statementCode(plain, ind));
+      if (finishes) return (block.type === 'wait_until_true' ? '' : own) + line(go);
+      return plain.params.filter((param) => !inertValue(param)).map((param) => line(`${this.raw(param)};`)).join('') + line(go);
     }
 
     switch (block.type) {
@@ -713,34 +711,31 @@ export class Codegen {
       case 'repeat_while_true':
         return yield* this.repeatWhile(block, ind);
       case '_if':
-        return (
+        return yield* this.leavable(function* (this: Codegen) { return (
           line(`if (${this.condition(p[0])}) {`) +
           (yield* this.compileStack(block.statements?.[0] ?? [], `${ind}  `, `${block.id}:0`)) +
           line('}')
-        );
+        ); }.bind(this), ind);
       case 'if_else':
-        return (
+        return yield* this.leavable(function* (this: Codegen) { return (
           line(`if (${this.condition(p[0])}) {`) +
           (yield* this.compileStack(block.statements?.[0] ?? [], `${ind}  `, `${block.id}:0`)) +
           line('} else {') +
           (yield* this.compileStack(block.statements?.[1] ?? [], `${ind}  `, `${block.id}:1`)) +
           line('}')
-        );
+        ); }.bind(this), ind);
       case 'wait_until_true': {
-        // Input flow control unwinds to the loop without spending a frame.
-        const trick = slotTrick(p[0]);
-        if (trick) {
-          return line(this.trickCode(trick));
-        }
         const condition = this.liveCheck(block.id, this.bool(p[0]));
         return this.hasCall(p[0]) || this.input.liveEditing
           ? line(`while (true) { const before = th.asyncCalls; const ready = ${condition}; if (th.asyncCalls !== before) { yield 2; if (ready) break; } else if (ready) break; else yield 0; }`)
           : line(`while (!(${condition})) { yield 0; }`);
       }
       case 'stop_repeat':
-        return line(this.trickCode('break'));
-      case 'continue_repeat':
-        return this.loopDepth > 0 ? line(`{ yield 0; ${this.trickCode('continue')} }`) : line('yield 0;');
+        return line(this.unwind('leave'));
+      case 'continue_repeat': {
+        const go = this.unwind('again', true);
+        return go ? line(`{ yield 0; ${go} }`) : '';
+      }
       case 'stop_object':
         return this.stopObject(text(p[0] ?? 'all'), ind);
       case 'restart_project':
@@ -992,34 +987,56 @@ export class Codegen {
     return isBlock(param) && (param.type === 'function_field_string' || param.type === 'function_field_boolean');
   }
 
-  // Entry runs a statement block found in a value slot while reading the slot, which then holds undefined.
-  private parkedStatement(block: RawBlock): Value | null {
-    if (block.statements?.some((stack) => stack?.length) || UNPARKABLE.has(block.type) || carriedTrick(block)) return null;
+  // The code of a statement, or null when this VM does not know the block.
+  private probe(block: RawBlock, ind: string): string | null {
     const seen = this.unknown.get(block.type);
-    const steps = this.statementCode(block, '');
+    const steps = this.statementCode(block, ind);
     let step = steps.next();
     while (!step.done) step = steps.next();
-    const code = step.value;
     const known = this.unknown.get(block.type) === seen;
     if (seen === undefined) this.unknown.delete(block.type); else this.unknown.set(block.type, seen);
+    return known ? step.value : null;
+  }
+
+  // Entry runs a statement block found in a value slot while reading the slot, which then holds undefined.
+  private parkedStatement(block: RawBlock): Value | null {
+    if (block.statements?.some((stack) => stack?.length) || UNPARKABLE.has(block.type) || block.params.some(holdsControl)) return null;
+    const code = this.probe(block, '');
     // A script cannot be left from inside an expression.
-    if (!known || /\b(return|break|continue)\b/.test(code.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) return null;
+    if (code === null || /\b(return|break|continue)\b/.test(code.replace(/"(?:[^"\\]|\\.)*"/g, '""'))) return null;
     return /\byield\b/.test(code)
       ? { code: `(yield* (function* () {\n${code}})())`, kind: 'any' }
       : { code: `(() => {\n${code}})()`, kind: 'any' };
   }
 
-  // Outside loops, input flow control unwinds calls and yields or ends the script.
-  private trickCode(trick: 'continue' | 'break'): string {
+  // Entry pops its call stack to the innermost loop, or else to the outermost block: the definition of a
+  // function, or an `if` of a script. With nothing to pop this is empty, and the script goes on.
+  private unwind(to: 'again' | 'leave', yields = false): string {
     if (this.loopDepth > 0) {
-      if (trick === 'continue' && this.spinning.length) {
+      if (to === 'again' && !yields && this.spinning.length) {
         // This iteration skips yielding, so the enclosing loop needs a guard.
         this.spinning[this.spinning.length - 1] = true;
       }
-      if (this.input.liveEditing) return `throw R.liveCode.${trick};`;
-      return trick === 'break' ? 'break;' : 'continue;';
+      if (this.input.liveEditing) return to === 'leave' ? 'throw R.liveCode.break;' : 'throw R.liveCode.continue;';
+      return to === 'leave' ? 'break;' : 'continue;';
     }
-    return trick === 'break' ? this.endExecutor() : 'yield 0;';
+    if (this.funcLabel) return this.endExecutor();
+    if (this.outerIf === null) return '';
+    this.outerIf = true;
+    return this.input.liveEditing ? 'throw R.liveCode.break;' : 'break top;';
+  }
+
+  // Compiles an `if`, which a loop control outside any loop can leave.
+  private *leavable(code: () => Generator<void, string, unknown>, ind: string): Generator<void, string, unknown> {
+    if (this.loopDepth > 0 || this.funcLabel || this.outerIf !== null) return yield* code();
+    this.outerIf = false;
+    const body = yield* code();
+    const left = this.outerIf as boolean;
+    this.outerIf = null;
+    if (!left) return body;
+    return this.input.liveEditing
+      ? `${ind}try {\n${body}${ind}} catch (x) { if (x !== R.liveCode.break) throw x; }\n`
+      : `${ind}top: {\n${body}${ind}}\n`;
   }
 
   // Put the spin guard before the body so continue cannot bypass it.

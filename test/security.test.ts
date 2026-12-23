@@ -211,19 +211,18 @@ test('값 자리에 놓인 흐름 블록은 그 자리에서 반복을 다시 �
     { id: 'r', type: 'repeat_inf', params: [null], statements: [[inner]] },
   ];
 
+  // Both carriers wait, so either control runs the loop again without a frame.
   for (const make of [slot, carrier]) {
-    const ended = new Codegen(work(inLoop(make('stop_repeat'))) as never).compile().source;
-    assert.match(ended, /while \(true\) \{\n\s*break;/, '반복 중단은 break 다');
-    const again = new Codegen(work(inLoop(make('continue_repeat'))) as never).compile().source;
-    assert.match(again, /while \(true\) \{\n\s*\{ yield 0; continue; \}|continue;/, '이어 하기는 continue 다');
-    for (const source of [ended, again]) {
+    for (const control of ['stop_repeat', 'continue_repeat']) {
+      const source = new Codegen(work(inLoop(make(control))) as never).compile().source;
+      assert.match(source, /\n\s*continue;\n/, control);
       assert.doesNotThrow(() => new Function('R', source));
     }
   }
 
-  // Outside a loop, Entry unwinds the call stack and ends the script.
+  // With no loop or block to leave, the wait keeps its place: `not 3` is never true.
   const loose = new Codegen(work([HAT, slot('stop_repeat')]) as never).compile().source;
-  assert.match(loose, /return;/);
+  assert.match(loose, /while \(!\(.*\)\) \{ yield 0; \}/);
 });
 
 // Detect carriers before block-name dispatch because supported blocks can carry flow control too.
@@ -247,7 +246,7 @@ test('컴파일러가 아는 블록에 실린 흐름 블록도 같은 치트다'
       { id: 'r', type: 'repeat_inf', params: [null], statements: [[carrier(flow)]] },
     ];
     const ended = new Codegen(work(body('stop_repeat')) as never).compile();
-    assert.match(ended.source, /while \(true\) \{\n\s*break;/, `${type}: 반복 중단`);
+    assert.match(ended.source, /\n\s*continue;\n/, `${type}: 반복 중단`);
     const again = new Codegen(work(body('continue_repeat')) as never).compile();
     assert.match(again.source, /continue;/, `${type}: 이어 하기`);
     for (const built of [ended, again]) {
@@ -258,7 +257,7 @@ test('컴파일러가 아는 블록에 실린 흐름 블록도 같은 치트다'
   }
 });
 
-// Keep adjacent side-effecting inputs rather than discarding them with a flow carrier.
+// The other inputs of the carrier are still read.
 test('값 자리에 함수 호출이 같이 있으면 치트로 삼키지 않는다', () => {
   const carrier = {
     id: 'c', type: 'wait_second',
@@ -269,11 +268,11 @@ test('값 자리에 함수 호출이 같이 있으면 치트로 삼키지 않는
     ],
     statements: [],
   };
-  const built = new Codegen(work([
-    HAT,
-    { id: 'r', type: 'repeat_inf', params: [null], statements: [[carrier]] },
-  ]) as never).compile();
-  assert.match(built.source, /waitSecond/);
+  const project = {
+    ...work([HAT, { id: 'r', type: 'repeat_inf', params: [null], statements: [[carrier]] }]),
+    functions: [{ id: 'zz', type: 'normal', content: [[{ id: 'd', type: 'function_create', params: [null], statements: [[]] }]] }],
+  };
+  assert.match(new Codegen(project as never).compile().source, /F\[0\]\(e, th, \[\]\)[^\n]*\n\s*continue;/);
 });
 
 // Maze loops do not spend frames; keep a spin guard instead of yielding each iteration.

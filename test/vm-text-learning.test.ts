@@ -42,15 +42,15 @@ test('AI text blocks run in the VM and resume only when prediction finishes', as
   const gate = new Promise<void>(resolve => { release = resolve; });
   const vm = new Vm({ textAnalyzer: async () => { await gate; return analyzer(); } });
   vm.load({ scenes: [{ id: 's', name: 's' }], messages: [], functions: [], learning,
-    variables: [{ id: 'out', name: 'out', value: '' }], objects: [{ id: 'o', name: 'o', scene: 's', entity: {},
+    variables: [{ id: 'out', name: 'out', value: '-' }], objects: [{ id: 'o', name: 'o', scene: 's', entity: {},
       script: [[block('when_run_button_click'), block('insert_text_block_for_test', ['hello']),
         block('set_variable', ['out', block('test_result')])]] }] } as never);
   // Replace the loader so the test does not need the network.
   vm.textLearning = new TextLearning(learning, async () => { await gate; return analyzer(); }, (async () => Response.json(model)) as typeof fetch);
   vm.start(); vm.tick();
-  assert.equal(vm.variables[0]!.value, '');
+  assert.equal(vm.variables[0]!.value, '-');
   release();
-  for (let i = 0; i < 20 && vm.variables[0]!.value === ''; i++) { await new Promise(resolve => setTimeout(resolve, 0)); vm.tick(); }
+  for (let i = 0; i < 20 && vm.variables[0]!.value === '-'; i++) { await new Promise(resolve => setTimeout(resolve, 0)); vm.tick(); }
   assert.equal(vm.variables[0]!.value, 'one');
   assert.deepEqual(vm.errors, []);
   assert.equal(vm.unknownBlocks.size, 0);

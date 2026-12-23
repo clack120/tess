@@ -23,7 +23,7 @@ function setup(type: string, params: unknown[], speed = 1, extra: unknown[][] = 
       entity: {}, script: JSON.stringify([[hat, block(type, ...params), mark], ...extra]),
     }],
     scenes: [{ id: 'scene', name: 'scene' }],
-    variables: [{ id: 'result', name: 'result', variableType: 'variable', value: '' }],
+    variables: [{ id: 'result', name: 'result', variableType: 'variable', value: '-' }],
     messages: [], functions: [],
   });
   vm.start();
@@ -41,7 +41,7 @@ test('timed sound waits stop only their own instance after engine time, regardle
     tick(990); assert.equal(plays[0]!.stopped, false);
     tick(); assert.equal(plays[0]!.stopped, true);
     assert.equal(plays[1]!.stopped, false);
-    assert.equal(result(), '', 'Entry processes timeouts after scripts');
+    assert.equal(result(), '-', 'Entry processes timeouts after scripts');
     tick(); assert.equal(result(), 'done');
   }
 });
@@ -49,7 +49,7 @@ test('timed sound waits stop only their own instance after engine time, regardle
 test('zero, negative, and invalid timed waits stop immediately without waiting for the sound duration', () => {
   for (const seconds of [0, -1, 'bad']) {
     const { tick, plays, result } = setup('sound_something_second_wait_with_block', ['tone', seconds]);
-    tick(); assert.equal(plays[0]!.stopped, true); assert.equal(result(), '');
+    tick(); assert.equal(plays[0]!.stopped, true); assert.equal(result(), '-');
     tick(); assert.equal(result(), 'done');
   }
 });
@@ -81,7 +81,7 @@ test('legacy sound blocks use exact IDs, global tracking and their original wait
   const missing = setup('sound_something_wait', ['tone name']);
   missing.tick(); missing.tick(5000);
   assert.equal(missing.plays.length, 0);
-  assert.equal(missing.result(), '');
+  assert.equal(missing.result(), '-');
   const timed = setup('sound_something_second', ['tone', 1]);
   timed.tick();
   assert.deepEqual(timed.plays[0]!.args.slice(1), ['', 0, undefined, true]);
@@ -96,14 +96,14 @@ test('legacy sound blocks use exact IDs, global tracking and their original wait
 test('wait blocks yield once even when the requested sound is missing', () => {
   for (const type of ['sound_something_wait_with_block', 'sound_something_second_wait_with_block', 'sound_from_to_and_wait']) {
     const { tick, plays, result } = setup(type, ['missing', 1, 2]);
-    tick(); assert.equal(plays.length, 0); assert.equal(result(), '');
+    tick(); assert.equal(plays.length, 0); assert.equal(result(), '-');
     tick(); assert.equal(result(), 'done');
   }
 });
 
 test('range waits with invalid endpoints finish after the first engine timeout', () => {
   const { tick, result } = setup('sound_from_to_and_wait', ['tone', 'bad', 2]);
-  tick(); assert.equal(result(), '');
+  tick(); assert.equal(result(), '-');
   tick(); assert.equal(result(), 'done');
 });
 

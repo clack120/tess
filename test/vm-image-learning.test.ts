@@ -123,7 +123,7 @@ test('image capture and classification blocks use the supplied host and clear it
   let starts = 0, stops = 0;
   const host = { labels: ['a'], start: () => { starts++; return true; }, stop: () => { stops++; }, getResult: () => ({ className: 'a', probability: 0.75 }) };
   const vm = new Vm({ imageLearning: host });
-  vm.load({ scenes: [{ id: 's', name: 's' }], variables: [{ id: 'out', name: 'out', value: '' }], messages: [], functions: [], learning: { type: 'image' },
+  vm.load({ scenes: [{ id: 's', name: 's' }], variables: [{ id: 'out', name: 'out', value: '-' }], messages: [], functions: [], learning: { type: 'image' },
     objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [[block('when_run_button_click'), block('video_capture_for_image_test', ['start']), block('set_variable', ['out', block('test_result')])]] }] } as never);
   vm.start(); vm.tick();
   assert.equal(starts, 1);
@@ -152,12 +152,12 @@ test('image input waits for its host and the following block reads the resulting
     getResult: () => ({ className: result, probability: 1 }),
     openInput: async (_signal: AbortSignal) => { await new Promise<void>(resolve => { finish = resolve; }); result = 'cat'; } };
   const vm = new Vm({ imageLearning: host });
-  vm.load({ scenes: [{ id: 's', name: 's' }], variables: [{ id: 'out', name: 'out', value: '' }], messages: [], functions: [], learning: { type: 'image' },
+  vm.load({ scenes: [{ id: 's', name: 's' }], variables: [{ id: 'out', name: 'out', value: '-' }], messages: [], functions: [], learning: { type: 'image' },
     objects: [{ id: 'o', name: 'o', scene: 's', entity: {}, script: [[block('when_run_button_click'), block('insert_data_for_test'), block('set_variable', ['out', block('test_result')])]] }] } as never);
   vm.start(); vm.tick();
-  assert.equal(vm.variables[0]!.value, '');
+  assert.equal(vm.variables[0]!.value, '-');
   finish();
-  for (let i = 0; i < 10 && vm.variables[0]!.value === ''; i++) { await new Promise(resolve => setTimeout(resolve, 0)); vm.tick(); }
+  for (let i = 0; i < 10 && vm.variables[0]!.value === '-'; i++) { await new Promise(resolve => setTimeout(resolve, 0)); vm.tick(); }
   assert.equal(vm.variables[0]!.value, 'cat');
   assert.deepEqual(vm.errors, []);
   assert.equal(vm.unknownBlocks.size, 0);
