@@ -42,6 +42,10 @@ interface CliOptions {
   noOpen?: boolean;
   noReload?: boolean;
   stripIds?: boolean;
+  optimize?: boolean;
+  scalarBanks?: boolean;
+  scalarBankMap?: boolean | 'embedded';
+  keepVariables?: string[];
   boost?: boolean;
   entry?: boolean;
   quality?: number;
@@ -83,7 +87,8 @@ PNG를 8비트로, MP3를 96kb/s로 바꾸지 않습니다.
 
 작품 파일
   .ent    엔트리 오프라인 작품 파일
-  .etp    Entropy 소스. build처럼 컴파일해서 올립니다 (--assets, --name, --no-strict 사용 가능)
+  .etp    Entropy 소스. build처럼 컴파일해서 올립니다
+          (--assets, --name, --no-strict, --optimize, --scalar-banks, --scalar-bank-map, --embed-scalar-bank-map, --keep-variable 사용 가능)
   .json   엔트리 작품 JSON. 그림·소리는 JSON 옆(풀어 둔 .ent라면 temp/ 아래)에서 찾고,
           없는 것은 이미 엔트리에 있어야 합니다. 없으면 올리지 않습니다.
 
@@ -128,6 +133,11 @@ const USAGE = `사용법
   --no-reload        run 명령 시 소스가 변경되어도 자동 새로고침을 하지 않습니다.
   --strip-ids        build 명령 시 블록 id를 빼서 작품 크기를 줄입니다. 실행에는 문제없지만
                      엔트리 에디터가 새로 붙이는 id가 큰 작품에서 겹칠 수 있습니다.
+  --optimize         상수를 전파·계산하고, 도달할 수 없는 코드와 미사용 함수를 제거합니다.
+  --scalar-banks     정적으로 읽고 대입하는 숨김 전역 변수를 리스트 슬롯으로 묶습니다.
+  --scalar-bank-map  뱅크를 만들고 project.json에 디버깅용 슬롯 이름을 기록합니다.
+  --embed-scalar-bank-map  각 뱅크 끝에 디버깅용 슬롯 이름을 한 항목으로 저장합니다.
+  --keep-variable <이름>  엔트리 이름으로 지정한 전역 값의 저장과 조회를 유지합니다. 반복 지정 가능.
   --entry            run 명령을 EntryJS로 돌립니다. 기본값은 Entropy입니다.
   --quality <배수>   run 명령 시 화질 배수 1 · 2 · 4 (Entropy 전용, 기본 1)
   --stage <가로x세로> run 명령 시 무대 크기 (Entropy 전용, 기본 480x270)
@@ -163,6 +173,21 @@ function parseArgs(argv: string[]) {
     else if (arg === "--no-open") options.noOpen = true;
     else if (arg === "--no-reload") options.noReload = true;
     else if (arg === "--strip-ids") options.stripIds = true;
+    else if (arg === "--optimize") options.optimize = true;
+    else if (arg === "--scalar-banks") options.scalarBanks = true;
+    else if (arg === "--scalar-bank-map" || arg === "--embed-scalar-bank-map") {
+      const mode = arg === "--scalar-bank-map" ? true : "embedded";
+      if (options.scalarBankMap && options.scalarBankMap !== mode) {
+        return { options, rest, error: "--scalar-bank-map과 --embed-scalar-bank-map 중 하나만 지정하세요." };
+      }
+      options.scalarBankMap = mode;
+    }
+    else if (arg === "--keep-variable") {
+      const name = argv[i + 1];
+      if (!name || name.startsWith("-")) return { options, rest, error: "--keep-variable 뒤에 엔트리 변수 이름을 지정하세요." };
+      (options.keepVariables ??= []).push(name);
+      i += 1;
+    }
     else if (arg === "--boost") options.boost = true;
     else if (arg === "--entry") options.entry = true;
     else if (arg === "--quality") options.quality = Number(argv[++i]);
@@ -199,6 +224,9 @@ async function runCheck(file: string, options: CliOptions = { assets: [] }): Pro
     assetDirs,
     name: options.name,
     strict: options.strict,
+    optimize: options.optimize,
+    scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap,
+    keepVariables: options.keepVariables,
     cache: options.cache,
     onPhase: out.step,
   });
@@ -389,6 +417,9 @@ async function runBuild(file: string, options: CliOptions): Promise<number> {
     assetDirs,
     name: options.name,
     strict: options.strict,
+    optimize: options.optimize,
+    scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap,
+    keepVariables: options.keepVariables,
     cache: options.cache,
     onPhase: out.step,
   });
@@ -501,6 +532,9 @@ async function runProject(
     assetDirs,
     name: options.name,
     strict: options.strict,
+    optimize: options.optimize,
+    scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap,
+    keepVariables: options.keepVariables,
     cache: options.cache,
     onPhase: out.step,
   });
@@ -581,6 +615,9 @@ function watchAndReload(
         assetDirs,
         name: options.name,
         strict: options.strict,
+        optimize: options.optimize,
+        scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap,
+        keepVariables: options.keepVariables,
         cache,
       });
       out.report(label, result.warnings, "경고");
@@ -768,7 +805,11 @@ async function runDecompile(
 }
 
 async function main(argv: string[]): Promise<number | null> {
-  const { options, rest } = parseArgs(argv);
+  const { options, rest, error } = parseArgs(argv);
+  if (error) {
+    console.error(error);
+    return 2;
+  }
   if (rest[0] === "download") {
     const args = rest.slice(1);
     const modes = args.filter(arg => arg === "--server" || arg === "--local");
@@ -811,6 +852,7 @@ async function main(argv: string[]): Promise<number | null> {
         path: file, assetDirs: assetDirsFor(file, options), name: options.name, strict: options.strict,
       });
       out.report(label, result.warnings, "경고");
+        optimize: options.optimize, scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap, keepVariables: options.keepVariables,
       if (!result.ok || !result.project) {
         out.report(label, result.errors, "에러");
         console.error(`${label}: 에러 ${result.errors.length}개로 인해 올리지 않았습니다.`);

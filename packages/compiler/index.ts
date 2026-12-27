@@ -17,6 +17,7 @@ export { ENTRY_PROJECT_JSON_LIMIT } from "./src/index.ts";
 export { NODE_HOST } from "./src/node-host.ts";
 export type { CompilerHost } from "./src/host.ts";
 export { makeEntryBundle, makeTar } from "./src/bundle.ts";
+export { scalarBankNames } from "./src/optimize.ts";
 export { verifyEntryProject } from "./src/verify.ts";
 export { BLOCK_PARAM_COUNTS } from "./src/block-params.ts";
 export { assetFilename, fileUrlFor, imageSize, makeAsset } from "./src/assets.ts";

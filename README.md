@@ -27,6 +27,20 @@ bun entropy decompile work.ent -o source --no-assets
 
 큰 작품을 컴파일할 때는 Entry의 기본 블록 속성을 생략해 저장 JSON이 불필요하게 커지는 것을 줄입니다. 변수·리스트 데이터와 블록 ID는 유지합니다.
 
+작품에 따라 두 컴파일 옵션을 따로 켜거나 함께 쓸 수 있습니다.
+
+```bash
+bun entropy build work/entry.etp --optimize --scalar-banks -o work.ent
+```
+
+- `--optimize`는 읽기 전용 숨김 전역 변수의 정수·불리언 값과 읽기 전용 리스트의 확정 항목을 상수로 바꿉니다. 같은 실행 구간의 대입값을 전파하고 안전한 정수 연산을 계산합니다. 도달할 수 없는 코드와 참조가 없는 숨김 전역 변수·리스트를 제거합니다. 일반 블록(`@entry`)이 있는 작품에서는 미사용 코드·데이터 제거와 전역 변수·리스트 분석을 생략합니다.
+- `--scalar-banks`는 숨김 전역 스칼라의 정적 읽기와 대입을 리스트 슬롯 접근으로 바꿉니다. 기존 리스트 뒤에 뱅크를 추가하며 뱅크당 최대 1,024개를 저장합니다. 표시·저장·클라우드·실시간 값, 오브젝트·함수 지역 변수, 슬라이더, Entry 고유의 `+=` 블록이 참조하는 값은 원래 변수로 남습니다. 최적화된 작품을 디컴파일하면 생성된 리스트와 슬롯 접근이 소스로 나옵니다.
+- `--scalar-bank-map`은 `--scalar-banks`를 켜고 로컬 `.ent`의 `project.json` 또는 빌드한 JSON에 `entropyScalarMap`을 추가합니다. 예를 들어 `{"[Entropy] scalar bank 1":"날짜\n점수"}`에서 점수는 첫 뱅크의 2번 항목입니다. 디버거에서는 `@entropy/compiler`의 `scalarBankNames(project, bank.name)?.[slot - 1]`로 엔트리 표시 이름을 읽습니다. 디컴파일한 소스의 `project:` 안에 `scalar_bank_map`으로 보존됩니다. 배포용으로 다시 빌드할 때는 원본 소스에서 이 옵션을 빼세요. 서버 저장이나 엔트리 편집기에서 다시 저장하면 이 사용자 정의 필드가 사라질 수 있습니다.
+- 서버 저장용 디버그 빌드는 `bun entropy build entry.etp --optimize --embed-scalar-bank-map -o debug.ent`로 만듭니다. 뱅크 이름 끝에 ` [map]`을 붙이고 마지막 칸에 `Entropy:slots:2:<개수>:<체크섬>:<이름들>`을 저장합니다. 디버거는 `scalarBankNames`의 반환값이 있을 때만 마지막 칸을 매핑으로 처리하세요. 표시가 없거나 뱅크 이름·개수·체크섬이 맞지 않으면 `undefined`를 반환합니다. 구형 `Entropy:slots:1:`은 원본에서 다시 빌드하세요. 기존 값의 인덱스는 유지되며 값 개수는 리스트 길이에서 1을 뺀 값입니다. 변수 이름이 작품에 포함되므로 배포용은 원본에서 `--scalar-banks`만 사용하세요.
+- 디버거 등 외부 도구에서 이름으로 접근하는 숨김 전역 값은 `--keep-variable "엔트리 이름"`으로 지정하세요. 두 최적화 모두 해당 값의 선언과 읽기·대입 블록을 보존합니다. 여러 이름은 옵션을 반복해서 지정합니다.
+
+CLI의 `check`·`build`·`run`에서 `.etp`를 컴파일할 때 같은 옵션을 사용할 수 있습니다.
+
 ```bash
 # .ent → .etp → .ent 왕복과 Entry 블록 스키마를 기본 3회 검사
 bun entropy check blocks.ent

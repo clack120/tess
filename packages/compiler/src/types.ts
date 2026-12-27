@@ -169,6 +169,7 @@ export interface EntryProject {
   name: string;
   isPracticalCourse: boolean;
   description?: string;
+  entropyScalarMap?: Record<string, string>;
   learning?: Record<string, unknown>;
 }
 
@@ -258,6 +259,14 @@ export interface CompileOptions {
   strict?: boolean;
   cache?: CompileCache;
   // false skips the checks that only produce diagnostics (semantic validation, risk notes, schema verification).
+  /** Propagate and fold constants, then remove unreachable code from generated blocks. */
+  optimize?: boolean;
+  /** Store eligible hidden project variables in indexed lists. */
+  scalarBanks?: boolean;
+  /** True writes local metadata. 'embedded' stores the map after each bank's values. */
+  scalarBankMap?: boolean | 'embedded';
+  /** Keep globals with these Entry names available to tools outside project scripts. */
+  keepVariables?: readonly string[];
   checks?: boolean;
   seed?: string;
   sources?: Map<string, string> | null;

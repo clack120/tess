@@ -26,7 +26,7 @@ const PROPERTY_NAMES = new Set([
 // Project fields that carry Entry state outside the code: editor layout, the selected object, the stage
 // monitors of the timer and the answer, and the modules that are switched on.
 export const PROJECT_WORDS = new Set([
-  'menu_width', 'canvas_width', 'selected',
+  'menu_width', 'canvas_width', 'selected', 'scalar_bank_map',
   'timer_name', 'timer_value', 'timer_visible', 'timer_x', 'timer_y',
   'answer_value', 'answer_visible', 'answer_x', 'answer_y',
   'expansion_blocks', 'ai_blocks',

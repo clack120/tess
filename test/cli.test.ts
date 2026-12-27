@@ -87,6 +87,79 @@ test('멀쩡한 작품은 check 가 OK 로 통과시킨다', () => {
   assert.match(result.output, /OK/);
 });
 
+test('build applies both optimization flags to the exported project', (t) => {
+  const dir = project(t, { 'main.etp': `var counter = 0
+object "actor":
+  when start do
+    if 1 < 2:
+      counter = 3
+    end
+  end
+end` });
+  const file = path.join(dir, 'project.json');
+  const result = cli('build', path.join(dir, 'main.etp'), '--optimize', '--scalar-banks', '-o', file);
+  assert.equal(result.code, 0, result.output);
+  const compiled = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(compiled.variables.some((variable: { variableType: string }) => variable.variableType === 'list'));
+  assert.match(compiled.objects[0].script, /change_value_list_index/);
+  assert.doesNotMatch(compiled.objects[0].script, /"_if"/);
+});
+
+test('build embeds optional scalar names in the archive without a second list', t => {
+  const dir = project(t, { 'main.etp': `var score = 0
+text "actor":
+  text_content = "ready"
+  when start do
+    score = score + 1
+    write score
+  end
+end` });
+  const input = path.join(dir, 'main.etp');
+  const archive = path.join(dir, 'debug.ent');
+  const result = cli('build', input, '--scalar-bank-map', '--optimize', '-o', archive);
+  assert.equal(result.code, 0, result.output);
+  const check = cli('check', archive);
+  assert.equal(check.code, 0, check.output);
+  const json = path.join(dir, 'debug.json');
+  const output = cli('build', input, '--scalar-bank-map', '--optimize', '-o', json);
+  assert.equal(output.code, 0, output.output);
+  const compiled = JSON.parse(fs.readFileSync(json, 'utf8'));
+  assert.deepEqual(compiled.entropyScalarMap, { '[Entropy] scalar bank 1': 'score' });
+  const embedded = cli('build', input, '--embed-scalar-bank-map', '--optimize', '-o', json);
+  assert.equal(embedded.code, 0, embedded.output);
+  const saved = JSON.parse(fs.readFileSync(json, 'utf8'));
+  assert.equal(saved.entropyScalarMap, undefined);
+  const bank = saved.variables.find((v: { variableType: string }) => v.variableType === 'list');
+  assert.equal(bank.name, '[Entropy] scalar bank 1 [map]');
+  assert.equal(bank.array[0].data, 0);
+  assert.match(bank.array[1].data, /^Entropy:slots:2:1:[a-f0-9]{8}:score$/);
+  assert.equal(cli('check', input, '--embed-scalar-bank-map', '--scalar-bank-map').code, 2);
+  assert.equal(compiled.variables.filter((v: { variableType: string }) => v.variableType === 'list').length, 1);
+});
+
+test('build preserves globals requested with repeated --keep-variable options', (t) => {
+  const dir = project(t, { 'main.etp': `var input_value = 8
+var observer_value = 0
+text "actor":
+  when start do
+    write input_value
+  end
+end` });
+  const input = path.join(dir, 'main.etp');
+  const file = path.join(dir, 'project.json');
+  const result = cli('build', input, '--optimize', '--scalar-banks', '-o', file,
+    '--keep-variable', 'input_value', '--keep-variable', 'observer_value');
+  assert.equal(result.code, 0, result.output);
+  const compiled = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const name of ['input_value', 'observer_value']) {
+    assert.ok(compiled.variables.some((variable: { name: string }) => variable.name === name));
+  }
+  assert.match(compiled.objects[0].script, /get_variable/);
+  const missing = cli('build', input, '--keep-variable', '--optimize');
+  assert.equal(missing.code, 2);
+  assert.match(missing.output, /--keep-variable/);
+});
+
 test('check 는 .ent 를 세 번 왕복해 누적 변형과 Entry 스키마를 검사한다', (t) => {
   const dir = project(t, { 'main.etp': `function twice(n) do
   var result = n * 2

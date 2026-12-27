@@ -293,6 +293,9 @@ function decompileProjectUnchecked(
   lines.push('project:');
   lines.push(`  title ${entropyString(project.name ?? 'Entropy 작품')}`);
   if (project.description !== undefined) lines.push(`  description ${entropyString(project.description)}`);
+  if (project.entropyScalarMap !== undefined) {
+    lines.push(`  scalar_bank_map ${entropyString(JSON.stringify(project.entropyScalarMap))}`);
+  }
   if (project.learning && typeof project.learning === 'object' && !Array.isArray(project.learning)) {
     lines.push(`  learning_json ${entropyString(JSON.stringify(project.learning))}`);
   }
@@ -360,7 +363,9 @@ function entryStateLines(project: RawEntity, ctx: DecompileContext): string[] {
   const state = project.interface && typeof project.interface === 'object' ? project.interface : {};
   if (Number.isFinite(state.menuWidth) && state.menuWidth !== 280) lines.push(`  menu_width ${entropyNumber(state.menuWidth)}`);
   if (Number.isFinite(state.canvasWidth) && state.canvasWidth !== 480) lines.push(`  canvas_width ${entropyNumber(state.canvasWidth)}`);
-  const first = (project.objects ?? [])[0];
+  // The compiler emits scenes in declaration order, even if the archive's
+  // object array started with a different scene.
+  const first = (project.objects ?? []).find((o: RawEntity) => o.scene === project.scenes?.[0]?.id) ?? project.objects?.[0];
   if (typeof state.object === 'string' && state.object !== first?.id) {
     const info = ctx.objectsById.get(state.object);
     // An id of an object that is gone stays as saved: Entry selects nothing for it.

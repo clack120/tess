@@ -6,6 +6,7 @@ import { layoutThreads } from './layout.ts';
 import { makeAsset } from './assets.ts';
 import { diagnoseEntryRisks } from './entry-risks.ts';
 import { verifyEntryProject } from './verify.ts';
+import { optimizeProject } from './optimize.ts';
 import { compileStatements, compileStatement } from './statement.ts';
 import { compileValue } from './expression.ts';
 import { applyCreateMeta, applyEntityMeta, compileRawBlock, compileRawThread } from './raw.ts';
@@ -104,7 +105,9 @@ export function compileProject(source: string, options: CompileOptions = {}): Co
   compileObjects(ctx);
   timer.mark('스크립트 컴파일');
 
-  const { project, afterBytes: projectBytes } = compactLargeProject(assemble(program, ctx, options), ENTRY_PROJECT_JSON_LIMIT);
+  const assembled = assemble(program, ctx, options);
+  if (options.optimize || options.scalarBanks || options.scalarBankMap) optimizeProject(assembled, ctx, options);
+  const { project, afterBytes: projectBytes } = compactLargeProject(assembled, ENTRY_PROJECT_JSON_LIMIT);
   const scalarCount = project.variables.filter(variable => variable.variableType !== 'list').length;
   const listCount = project.variables.length - scalarCount;
   if (scalarCount >= 500 || listCount >= 500) {
@@ -796,7 +799,12 @@ function compileObjects(ctx: Context) {
     for (const member of object.node.body) {
       if (member.type !== 'Event' && member.type !== 'RawThread') continue;
       const thread = member.type === 'Event' ? compileEvent(member, ctx) : compileRawThread(member, ctx);
-      if (!thread || !thread[0]) continue;
+      if (!thread) continue;
+      if (!thread[0]) {
+        // The decompiler emits @thread { } for an explicitly saved empty stack.
+        if (member.type === 'RawThread') object.script.push(thread);
+        continue;
+      }
       ctx.applyComment(member, thread[0]);
       object.script.push(thread);
       if (member.pos) placed.set(thread, member.pos);
@@ -953,6 +961,19 @@ function assemble(program: ProgramNode, ctx: Context, options: CompileOptions): 
 
   const description = textField('description');
   if (description !== undefined) project.description = description;
+  const mapField = fields.get('scalar_bank_map');
+  if (mapField) {
+    try {
+      const map = JSON.parse(textField('scalar_bank_map') ?? '');
+      if (!map || typeof map !== 'object' || Array.isArray(map) ||
+          !Object.values(map).every(names => typeof names === 'string')) {
+        throw new Error();
+      }
+      project.entropyScalarMap = map;
+    } catch {
+      ctx.error(mapField, 'scalar_bank_map에는 뱅크 이름별 슬롯 이름을 줄바꿈으로 구분한 문자열을 담은 JSON 객체 문자열을 넣어야 합니다.');
+    }
+  }
   const learningField = fields.get('learning_json');
   if (learningField?.type === 'String') {
     try {
