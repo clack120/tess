@@ -109,6 +109,8 @@ function collectNodes(node: unknown, out: Map<string, AnyNode[]>) {
 }
 
 function attachInFile(source: string, nodes: AnyNode[], map: Map<string, string>) {
+  // Large data files have none; do not walk them character by character.
+  if (!source.includes('#')) return;
   const comments = scanComments(source);
   if (comments.length === 0) return;
 

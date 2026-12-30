@@ -1,14 +1,14 @@
 import { parse } from '@entropy/parser';
 import { lineAndColumn } from '@entropy/parser';
 import type {
-  Node, ObjectMember, ObjectNode, ParseRoot, ProgramNode, SceneMember, StartRule,
+  Diagnostic, Node, ObjectMember, ObjectNode, ParseRoot, ProgramNode, SceneMember, StartRule,
   TopLevelItem, UseObjectNode,
 } from '@entropy/parser';
 import { EMPTY_HOST, basename, dirname, extname } from './host.ts';
 import type { CompilerHost } from './host.ts';
 import type { CompileCache, CompileDiagnostic } from './types.ts';
 
-type IncludeContext = 'top' | 'scene' | 'object';
+export type IncludeContext = 'top' | 'scene' | 'object';
 
 type Member = TopLevelItem | SceneMember | ObjectMember;
 
@@ -30,6 +30,29 @@ export function createCompileCache(): CompileCache {
 // Include the parse context in the cache key because the same file can fill different scopes.
 function cacheKey(file: string, context: IncludeContext): string {
   return `${context}\n${file}`;
+}
+
+// Parse one file as it is used in `context`, or take the parse the cache has for the same text.
+export function readFragment(
+  text: string, file: string, context: IncludeContext, cache: CompileCache | null,
+): { ast: ParseRoot | null; errors: Diagnostic[] } {
+  const key = cacheKey(file, context);
+  const hit = cache?.asts.get(key);
+  if (cache && hit && hit.text === text) {
+    cache.reused += 1;
+    return { ast: hit.ast, errors: [] };
+  }
+
+  const result = parse(text, { startRule: START_RULES[context], validate: false });
+  if (cache) cache.parsed += 1;
+  if (!result.ok) {
+    // Cache only successful parses so errors are reported on every build.
+    if (cache) cache.asts.delete(key);
+    return { ast: null, errors: result.errors };
+  }
+  stampSource(result.ast, file);
+  if (cache) cache.asts.set(key, { text, ast: result.ast! });
+  return { ast: result.ast, errors: [] };
 }
 
 export function loadProgram({
@@ -57,23 +80,8 @@ export function loadProgram({
   });
 
   const load = (text: string, file: string, context: IncludeContext): ParseRoot | null => {
-    const key = cacheKey(file, context);
-    const hit = cache?.asts.get(key);
-    if (cache && hit && hit.text === text) {
-      cache.reused += 1;
-      return hit.ast;
-    }
-
-    const result = parse(text, { startRule: START_RULES[context], validate: false });
-    if (cache) cache.parsed += 1;
-    if (!result.ok) {
-      // Cache only successful parses so errors are reported on every build.
-      if (cache) cache.asts.delete(key);
-      for (const error of result.errors) errors.push({ ...error, file });
-      return null;
-    }
-    stampSource(result.ast, file);
-    if (cache) cache.asts.set(key, { text, ast: result.ast! });
+    const result = readFragment(text, file, context, cache);
+    for (const error of result.errors) errors.push({ ...error, file });
     return result.ast;
   };
 
