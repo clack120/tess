@@ -307,6 +307,6 @@ test('문법 에러도 같은 형태로 돌려준다', () => {
   assert.equal(result.ast, null);
   assert.equal(typeof result.errors[0].line, 'number');
   assert.equal(typeof result.errors[0].column, 'number');
-  assert.match(result.errors[0]!.detail!, /^\s*2 \|\s+when start do$/m);
+  assert.match(result.errors[0]!.detail!, /^>?\s*2 \|\s+when start do$/m);
   assert.match(result.errors[0]!.detail!, /\^/);
 });

@@ -47,15 +47,12 @@ const EXPR_STARTERS = idxSet(
 // General-form statements start with these tokens.
 const RAW_LEADERS = idxSet(RawBlockHead, RawBlockQuoted, AtThread, AtPos);
 
-const found = (token: IToken | undefined) => (!token || token.tokenTypeIdx === idx(EOF)
-  ? '입력이 끝났습니다'
-  : `'${token.image}' 이(가) 있습니다`);
-
+// Only the label of the token that was expected: `explain.ts` writes the sentence.
 const errorMessageProvider: IParserErrorMessageProvider = {
-  buildMismatchTokenMessage: ({ expected, actual }) => `${tokenLabel(expected)} 이(가) 와야 하는데 ${found(actual)}.`,
-  buildNoViableAltMessage: ({ actual }) => `여기서 시작할 수 있는 문법이 없습니다 — ${found(actual[0])}.`,
-  buildEarlyExitMessage: ({ actual }) => `여기서 시작할 수 있는 문법이 없습니다 — ${found(actual[0])}.`,
-  buildNotAllInputParsedMessage: ({ firstRedundant }) => `입력의 끝이 와야 하는데 ${found(firstRedundant)}.`,
+  buildMismatchTokenMessage: ({ expected }) => tokenLabel(expected),
+  buildNoViableAltMessage: () => '',
+  buildEarlyExitMessage: () => '',
+  buildNotAllInputParsedMessage: () => '',
 };
 
 type Rule = ParserMethod<[], CstNode>;

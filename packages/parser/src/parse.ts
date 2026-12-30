@@ -29,9 +29,7 @@ export function parse(source: string, options: ParseOptions = {}): ParseResult {
     const locate = lineIndex(source);
     const errors = result.errors.map((error) => ({
       ...locate(error.offset),
-      offset: error.offset,
-      message: error.message,
-      detail: error.detail,
+      ...error,
     }));
     return {
       ok: false, ast: null, errors, warnings: [],

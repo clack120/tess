@@ -1,5 +1,7 @@
 import { EOF } from 'chevrotain';
-import type { CstNode, ILexingError, IRecognitionException, IToken } from 'chevrotain';
+import type { CstNode, IRecognitionException, IToken } from 'chevrotain';
+import { explainCharacter, explainSyntax } from './explain.ts';
+import type { Explanation } from './explain.ts';
 import { codeFrame } from './frame.ts';
 import { tokenize } from './tokens.ts';
 import { parser } from './parser.ts';
@@ -8,9 +10,7 @@ import type { ParseRoot } from '../ast.ts';
 
 export type StartRule = 'Program' | 'SceneFragment' | 'ObjectFragment' | 'Statement' | 'Expr';
 
-export interface ParseFailure {
-  offset: number;
-  message: string;
+export interface ParseFailure extends Explanation {
   detail: string | null;
 }
 
@@ -28,12 +28,6 @@ function ruleFor(startRule: StartRule | undefined): string {
   return rule;
 }
 
-const offsetOf = (source: string, token: IToken | undefined) => (
-  token && Number.isInteger(token.startOffset) && token.startOffset >= 0
-    ? token.startOffset
-    : source.length
-);
-
 function frame(source: string, offset: number, message: string): string {
   const upto = source.slice(0, offset);
   const line = upto.split('\n').length;
@@ -41,20 +35,13 @@ function frame(source: string, offset: number, message: string): string {
   return codeFrame(source, line, column, message);
 }
 
-const failure = (source: string, offset: number, message: string): ParseFailure => ({
-  offset,
-  message,
-  detail: frame(source, offset, message),
-});
-
-type LexOrParseError = (ILexingError & { token?: undefined }) | (IRecognitionException & { offset?: undefined });
-
-function toFailure(source: string, error: LexOrParseError): ParseFailure {
-  if (error.offset !== undefined) {
-    const character = JSON.stringify(source[error.offset] ?? '');
-    return failure(source, error.offset, `읽을 수 없는 글자입니다: ${character}`);
-  }
-  return failure(source, offsetOf(source, error.token), error.message);
+// Recovery reports what follows from one mistake again; the first report of each line is the useful one.
+function failures(source: string, found: Explanation[]): ParseFailure[] {
+  const lines = new Set<number>();
+  return found.sort((a, b) => a.offset - b.offset).filter(({ offset }) => {
+    const line = source.lastIndexOf('\n', offset - 1);
+    return !lines.has(line) && lines.add(line);
+  }).map((item) => ({ ...item, detail: frame(source, item.offset, item.message) }));
 }
 
 export function parseSource(
@@ -65,21 +52,21 @@ export function parseSource(
   const { tokens, errors: lexErrors } = tokenize(source);
 
   if (lexErrors.length > 0) {
-    return { ok: false, ast: null, errors: lexErrors.map(error => toFailure(source, error)) };
+    return { ok: false, ast: null, errors: failures(source, lexErrors.map((error) => explainCharacter(source, error))) };
   }
 
   parser.input = tokens;
   const cst = (parser as unknown as Record<string, () => CstNode>)[rule]!();
 
   if (parser.errors.length > 0) {
-    return { ok: false, ast: null, errors: parser.errors.map(error => toFailure(source, error)) };
+    return { ok: false, ast: null, errors: failures(source, parser.errors.map((error) => explainSyntax(source, tokens, error, error.message))) };
   }
 
   // Reject leftover tokens even if the selected rule matched a prefix.
   const next = (parser as unknown as { LA(n: number): IToken }).LA(1);
   if (next.tokenTypeIdx !== EOF.tokenTypeIdx) {
-    const message = `입력의 끝이 와야 하는데 '${next.image}' 이(가) 있습니다.`;
-    return { ok: false, ast: null, errors: [failure(source, offsetOf(source, next), message)] };
+    const error = { token: next, context: { ruleStack: [] } } as unknown as IRecognitionException;
+    return { ok: false, ast: null, errors: failures(source, [explainSyntax(source, tokens, error, '')]) };
   }
 
   return { ok: true, ast: toAst(cst, source.length), errors: [] };
