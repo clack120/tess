@@ -188,7 +188,7 @@ function decompileExact(project: RawEntity, entries: TarEntry[], options: Decomp
   if (mode !== 'verify') return result;
   for (let pass = 0; pass < EXACT_PASSES; pass += 1) {
     t0 = clock();
-    state.cache ??= createCompileCache();
+    state.cache ??= options.cache ?? createCompileCache();
     const rebuilt = compileResult(result, state.cache);
     const t1 = clock();
     if (!rebuilt) break;

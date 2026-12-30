@@ -88,6 +88,8 @@ export interface OwnedFunction {
 }
 
 export interface DecompileOptions {
+  // Filled with the files the `exact: true` check parses, for a caller that compiles the text next.
+  cache?: import('../../compiler/src/types.ts').CompileCache;
   sizes?: boolean;
   keepSvg?: boolean;
   // Preserve saved monitor positions by default; false lets Entry lay them out.
