@@ -19,6 +19,9 @@ const BLOCK_ENDERS = new Set(['do', 'then', ':']);
 // These start a new part, so an open block before them was meant to be closed.
 const DECLARATIONS = new Set(['when', 'function', 'object', 'text', 'scene', 'use', 'useobject', 'usetext']);
 
+const ASSIGNMENTS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=']);
+const NAME = /^[\p{L}_][\p{L}\p{N}_]*$/u;
+
 const isEnd = (token: IToken | undefined): token is undefined => !token || token.tokenTypeIdx === EOF.tokenTypeIdx;
 const endOf = (token: IToken) => token.startOffset + token.image.length;
 const at = (token: IToken, message: string, help?: string): Explanation => ({
@@ -82,10 +85,20 @@ function openBlock(tokens: IToken[]): IToken | undefined {
 }
 
 function unknownCommand(token: IToken, next: IToken | undefined): Explanation {
+  if (ASSIGNMENTS.has(token.image)) return at(token, `${token.image} 앞에 변수 이름이 빠졌습니다.`);
+  if (/^["'\d]/.test(token.image)) return at(token, `값만 있고 명령이 없습니다: ${token.image}`, `변수에 넣으려면 이름 = ${token.image} 처럼 쓰세요.`);
   const near = closest(token.image, [...STATEMENT_KEYWORDS, 'when', 'end', 'function', 'else']);
   const alone = isEnd(next) || next.startLine! > token.endLine!;
   const help = near ? `혹시 ${near} 인가요?` : alone ? `함수를 부르려면 ${token.image}()처럼 괄호를 붙이세요.` : undefined;
   return at(token, `모르는 명령입니다: ${token.image}`, help);
+}
+
+// Recovery can stop at a line that is fine by itself. Only the first mistake is certain then.
+export function startsGoodLine(tokens: IToken[], token: IToken): boolean {
+  const index = tokens.indexOf(token);
+  const next = tokens[index + 1];
+  if (index < 1 || !next || tokens[index - 1]!.endLine! >= token.startLine! || next.startLine! > token.endLine!) return false;
+  return NAME.test(token.image) && !STATEMENT_KEYWORDS.has(token.image) && (ASSIGNMENTS.has(next.image) || next.image === '(' || next.image === '[');
 }
 
 // `expected` is the label of the one token that could follow, when there is only one.
@@ -108,6 +121,12 @@ export function explainSyntax(source: string, tokens: IToken[], error: IRecognit
   }
   if (found && !bracket && Object.values(CLOSERS).includes(found.image)) {
     return at(found, `짝이 없는 괄호입니다: ${found.image}`, '지우거나 앞에 여는 괄호를 쓰세요.');
+  }
+  // `a =` without a value takes the name on the next line for it, and stops at that line's `=`.
+  const beforeLine = before.at(-2);
+  if (found && !newLine && beforeLine && line.length === 1 && ASSIGNMENTS.has(found.image)
+    && NAME.test(previous.image) && !STATEMENT_KEYWORDS.has(previous.image)) {
+    return after(beforeLine, '줄 끝에 값이 빠졌습니다.');
   }
   if (found?.image === '=' && ['if', 'while', 'until', 'else', 'wait'].includes(line[0]?.image ?? '')) {
     return at(found, '비교할 때는 = 대신 == 를 씁니다.');

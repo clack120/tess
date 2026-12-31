@@ -1,6 +1,6 @@
 import { EOF } from 'chevrotain';
 import type { CstNode, IRecognitionException, IToken } from 'chevrotain';
-import { explainCharacter, explainSyntax } from './explain.ts';
+import { explainCharacter, explainSyntax, startsGoodLine } from './explain.ts';
 import type { Explanation } from './explain.ts';
 import { codeFrame } from './frame.ts';
 import { tokenize } from './tokens.ts';
@@ -59,7 +59,9 @@ export function parseSource(
   const cst = (parser as unknown as Record<string, () => CstNode>)[rule]!();
 
   if (parser.errors.length > 0) {
-    return { ok: false, ast: null, errors: failures(source, parser.errors.map((error) => explainSyntax(source, tokens, error, error.message))) };
+    return { ok: false, ast: null, errors: failures(source, parser.errors
+      .filter((error, index) => index === 0 || !startsGoodLine(tokens, error.token))
+      .map((error) => explainSyntax(source, tokens, error, error.message))) };
   }
 
   // Reject leftover tokens even if the selected rule matched a prefix.

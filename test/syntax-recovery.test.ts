@@ -39,6 +39,10 @@ test('a syntax error is reported at the mistake, with what to write', () => {
     ['when start do\n  show\nend\nend', 4, 1, /짝이 없는 end/],
     ['when start do\n  fowrard 10\nend', 2, 3, /모르는 명령입니다: fowrard/, /forward/],
     ['when start do\n  hello\nend', 2, 3, /모르는 명령입니다: hello/, /hello\(\)/],
+    ['when start do\n  = 3\n  foo = bar + 1\nend', 2, 3, /= 앞에 변수 이름이 빠졌습니다/],
+    ['when start do\n  3\n  foo[1] = 2\n  foo()\nend', 2, 3, /값만 있고 명령이 없습니다: 3/, /이름 = 3/],
+    ['when start do\n  변수 =\n  foo = 1\nend', 2, 7, /줄 끝에 값이 빠졌습니다/],
+    ['when start do\n  move\n  foo += 1\nend', 2, 7, /줄 끝에 값이 빠졌습니다/],
     ['when foo do\n  show\nend', 1, 6, /when 뒤에 쓸 수 없는 말/, /signal/],
   ];
   for (const [source, line, column, message, help] of cases) {
