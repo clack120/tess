@@ -1330,3 +1330,32 @@ test('names inherited from Object.prototype are not built-in values or calls', (
     assert.ok(result.errors.length > 0, body);
   }
 });
+
+test('다른 오브젝트의 지역 변수와 리스트는 선언 위치와 복제 규칙을 알려 준다', () => {
+  const source = `scene "s":
+  object "reader":
+    when start do
+      say hp
+      hp += 1
+      in items add 2
+      say items[1]
+      say typo
+    end
+  end
+  object "owner":
+    var hp = 1
+    list items = [1]
+  end
+end`;
+  for (const checks of [true, false]) {
+    const result = compileProject(source, { checks });
+    assert.equal(result.errors.length, 5, JSON.stringify(result.errors));
+    for (const error of result.errors.slice(0, 4)) {
+      assert.match(error.message, /'owner'의 지역 (변수|리스트).*'reader'/);
+      assert.match(error.help!, /복제본/);
+      assert.equal(error.related?.[0]?.line, error.message.includes('hp') ? 12 : 13);
+    }
+    assert.match(result.errors[4]!.message, /선언되지 않은 이름 'typo'/);
+    assert.ok(compileProject('var hp = 2\nlist items = [2]\nvar typo = 0\n' + source, { checks }).ok);
+  }
+});

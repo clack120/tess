@@ -710,6 +710,7 @@ function compileVisibility(node: ShowHideNode, ctx: Context): EntryBlock[] {
     return blocksOf([ambiguousLocalError(node, found, ctx)]);
   }
   if (found?.kind !== "variable") {
+    if (!found && ctx.reportOtherLocal(node, name)) return [];
     return blocksOf([
       ctx.error(
         node,
@@ -871,6 +872,7 @@ function resolvePicture(node: Expr, ctx: Context): EntryParam {
 
 function requireList(node: Expr, ctx: Context): EntryVariable | null {
   const list = resolveList(node, ctx);
+  if (!list && node.type === 'Identifier' && ctx.reportOtherLocal(node, node.name)) return null;
   const label = node.type === 'Identifier' ? node.name : '';
   return list ?? ctx.error(node, `'${label}' 은(는) 리스트가 아닙니다.`);
 }

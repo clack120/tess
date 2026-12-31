@@ -64,6 +64,7 @@ function resolveReference(kind: ReferenceKind, text: string, node: Node, ctx: Co
       const found = ctx.lookupVariable(text);
       if (found?.kind === 'variable') return found.entry.id;
       if (found?.kind === 'funcLocal') return found.id;
+      if (!found && kind !== 'funcLocal' && ctx.reportOtherLocal(node, text)) return null;
       return missing('변수');
     }
     case 'message': return ctx.messageId(text);

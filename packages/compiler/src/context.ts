@@ -180,7 +180,26 @@ export class Context {
     bucket.push({ ...this.diagnostic(node, message), ...details });
   }
 
+  // Called only after normal lookup failed. A global function can still resolve a unique local.
+  reportOtherLocal(node: Node, name: string): boolean {
+    if (!this.object || this.funcScope || this.locals.has(name) || this.globals.has(name)) return false;
+    const owners = this.objects.filter(object => object.locals.has(name));
+    if (!owners.length) return false;
+    const kinds = new Set(owners.map(owner => owner.locals.get(name)!.variableType === 'list' ? '리스트' : '변수'));
+    const names = owners.slice(0, 4).map(owner => `'${owner.name}'`).join(', ') + (owners.length > 4 ? ' 등' : '');
+    this.error(node, `'${name}'은(는) ${names}의 지역 ${[...kinds].join('·')}입니다. '${this.object.name}'에서는 직접 접근할 수 없습니다.`, {
+      code: 'E0004',
+      help: '값이 필요하면 선언한 오브젝트에서 함수 인자로 넘기세요. 복제본은 생성 시점의 지역 변수와 리스트를 복사한 뒤 각자 바꿉니다. 값을 공유하려면 전역으로 선언하세요.',
+      related: owners.slice(0, 4).map(owner => this.diagnostic(
+        owner.node.body.find(item => (item.type === 'VarDecl' || item.type === 'ListDecl') && item.name === name) ?? owner.node,
+        `'${owner.name}'에서 선언한 위치입니다.`,
+      )),
+    });
+    return true;
+  }
+
   unresolvedName(node: Node, name: string, assignment = false): null {
+    if (this.reportOtherLocal(node, name)) return null;
     const declarations: Node[] = [];
     const visit = (value: unknown) => {
       if (!value || typeof value !== 'object') return;
