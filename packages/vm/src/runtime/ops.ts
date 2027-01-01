@@ -19,6 +19,30 @@ type TableRef = number | string;
 
 export type Ops = ReturnType<typeof createOps>;
 
+function sensorCompare(left: number, operator: unknown, right: number): boolean {
+  switch (operator) {
+    case '=': return left === right;
+    case '>': return left > right;
+    case '<': return left < right;
+    case '>=': return left >= right;
+    case '<=': return left <= right;
+    default: return false;
+  }
+}
+
+function sensorMap(value: number, fromMin: number, fromMax: number, toMin: number, toMax: number, decimals = false): number {
+  if (fromMin > fromMax) [fromMin, fromMax] = [fromMax, fromMin];
+  if (toMin > toMax) [toMin, toMax] = [toMax, toMin];
+  const scaled = (value - fromMin) * ((toMax - toMin) / (fromMax - fromMin)) + toMin;
+  const mapped = Math.max(toMin, Math.min(toMax, scaled));
+  return decimals ? Math.round(mapped * 100) / 100 : Math.round(mapped);
+}
+
+function decimalSensorBound(value: unknown): boolean {
+  // Entry's Orange block calls indexOf even when its numeric bound is a number.
+  return cast.isNumber(value) && (value as string).indexOf('.') >= 0;
+}
+
 // Unwind immediately when a block stops the script so no following function statements run.
 export class ThreadStop extends Error {
   constructor() {
@@ -1905,6 +1929,19 @@ export function createOps(vm: Vm) {
         default:
           return now.getSeconds();
       }
+    },
+
+    sensorCompare,
+
+    sensorBetween(left: number, first: unknown, value: number, second: unknown, right: number): boolean {
+      return sensorCompare(left, first, value) && sensorCompare(value, second, right);
+    },
+
+    sensorMap,
+
+    orangeSensorMap(value: unknown, fromMin: number, fromMax: number, toMin: unknown, toMax: unknown): number {
+      const decimals = decimalSensorBound(toMin) || decimalSensorBound(toMax);
+      return sensorMap(Number(value), fromMin, fromMax, cast.num(toMin), cast.num(toMax), decimals);
     },
 
     // Out-of-range text access throws and stops the whole work, matching Entry.

@@ -1438,6 +1438,32 @@ export class Codegen {
         return { code: `(${this.str(p[1])} + ${this.str(p[3])})`, kind: 'str' };
       case 'char_at':
         return { code: `O.charAt(${this.str(p[1])}, ${this.num(p[3])})`, kind: 'any' };
+      case 'neo_sensor_compare':
+      case 'neo_lite_sensor_compare':
+        return {
+          code: `O.sensorCompare(${this.num(p[0])}, ${literal(p[1] ?? '>')}, ${this.num(p[2])})`,
+          kind: 'bool',
+        };
+      case 'neo_sensor_between':
+      case 'neo_lite_sensor_between':
+        return {
+          code: `O.sensorBetween(${this.num(p[0])}, ${literal(p[1] ?? '<')}, ${this.num(p[2])}, ${literal(p[3] ?? '<')}, ${this.num(p[4])})`,
+          kind: 'bool',
+        };
+      case 'neo_sensor_convert':
+      case 'neo_lite_sensor_convert':
+      case 'KrcGetAnalogMapping':
+      case 'LineCodingGetAnalogMapping':
+      case 'ssboard_nano_get_analog_mapping':
+        return {
+          code: `O.sensorMap(${this.num(p[0])}, ${this.num(p[1])}, ${this.num(p[2])}, ${this.num(p[3])}, ${this.num(p[4])})`,
+          kind: 'num',
+        };
+      case 'orange_get_analog_value_map':
+        return {
+          code: `O.orangeSensorMap(${this.raw(p[0])}, ${this.num(p[1])}, ${this.num(p[2])}, ${this.raw(p[3])}, ${this.raw(p[4])})`,
+          kind: 'num',
+        };
       case 'substring':
         return {
           code: `O.substring(${this.str(p[1])}, ${this.num(p[3])}, ${this.num(p[5])})`,
