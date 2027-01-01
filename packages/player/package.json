@@ -15,7 +15,7 @@
   "dependencies": {
     "@entropy/compiler": "workspace:*",
     "@entropy/core": "workspace:*",
-    "preact": "^11.2.0"
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@entrylabs/entry": "^4.0.26"
