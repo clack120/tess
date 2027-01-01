@@ -17,9 +17,9 @@ function unzip(data: Buffer): Map<string, Buffer> {
   return files;
 }
 
-test('browser parser module exports the same version as Entry without leaving a bare import', async () => {
+test('browser parser module exports the security-patched version without leaving a bare import', async () => {
   const code = uaParserModule();
-  assert.match(code, /UAParser\.js v1\.0\.41/);
+  assert.match(code, /UAParser\.js v1\.0\.42/);
   assert.match(code, /MIT License/);
   const context = vm.createContext({ window: { navigator: {} } });
   vm.runInContext(code.replace('export default module.exports;', 'this.UAParserResult = module.exports;'), context);
@@ -32,9 +32,9 @@ test('ZIP and standalone HTML export include the parser and its import mapping',
   const options = { project: result.project!, assets: result.assets, name: 'device' };
   const zip = unzip(exportZip(options).data);
   assert.match(zip.get('index.html')!.toString(), /"ua-parser-js":"\.\/vm\/ua-parser\.mjs"/);
-  assert.match(zip.get('vm/ua-parser.mjs')!.toString(), /UAParser\.js v1\.0\.41/);
+  assert.match(zip.get('vm/ua-parser.mjs')!.toString(), /UAParser\.js v1\.0\.42/);
   assert.match(zip.get('vm/web/device.js')!.toString(), /from ['"]ua-parser-js['"]/);
   const html = exportHtml(options).data.toString();
   assert.match(html, /ua-parser-js/);
-  assert.match(html, /UAParser\.js v1\.0\.41/);
+  assert.match(html, /UAParser\.js v1\.0\.42/);
 });
