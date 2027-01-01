@@ -13,6 +13,14 @@ const block = (type: string, params: unknown[] = [], statements: unknown[] = [])
 const num = (value: string) => block('number', [value]);
 const hat = () => block('when_run_button_click', [null]);
 
+test('an empty saved thread survives alongside executable stacks', () => {
+  const original = projectOf([[], [hat()], []]);
+  const { source } = decompileProject(original, [], { inline: true, exact: 'verify' });
+  const result = compileProject(source);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(compareCode(original, result.project!).differences, []);
+});
+
 function projectOf(threads: unknown[][], extra: Partial<RawEntity> = {}): RawEntity {
   return {
     name: 'raw', speed: 60, scenes: [{ id: 's1', name: 's' }],

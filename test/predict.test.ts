@@ -122,6 +122,17 @@ test('project state outside the code survives a round trip', () => {
   assert.deepEqual(audit.differences, []);
 });
 
+test('selection survives regrouping objects in scene order', () => {
+  const project = projectOf([[hat()]]);
+  const selected = project.objects[0];
+  project.scenes.push({ id: 's2', name: 'second' });
+  project.objects.push({ ...selected, id: 'o2', name: 'other', script: '[]' });
+  selected.scene = 's2';
+  project.interface = { object: selected.id };
+  const { project: after } = rebuilt(project, 'predict');
+  assert.equal(after.objects.find((o: RawEntity) => o.id === after.interface.object)?.name, 'o');
+});
+
 test('a selected object that no longer exists is kept as its saved id', () => {
   const project = projectOf([[hat(), block('hide', [null])]], { interface: { menuWidth: 280, canvasWidth: 480, object: 'gone' } } as never);
   const { source, project: after } = rebuilt(project, 'predict');
