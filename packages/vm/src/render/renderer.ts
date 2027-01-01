@@ -29,6 +29,7 @@ import { fetchPixiAsset } from '../web/local-pixi-asset.ts';
 import { loadYield } from '../web/load-yield.ts';
 import { isSegment, SegmentBatch, SEGMENT_FLOOR } from './segments.ts';
 import { configureSwiftShaderBatching } from './batch-textures.ts';
+import { CanvasEffects } from './canvas-effects.ts';
 import {
   FULLSCREEN_CANVAS_WIDTH,
   MAX_SHARPNESS,
@@ -313,6 +314,7 @@ export class PixiRenderer implements Renderer {
   private readonly svgTextLoads = new Map<string, Promise<string>>();
   private readonly pictures = new Map<string, Picture>();
   private overlay: Overlay | null = null;
+  private canvasEffects: CanvasEffects | null = null;
   private quality: number;
   private ready = false;
   private redraw = true;
@@ -361,9 +363,10 @@ export class PixiRenderer implements Renderer {
       autoDensity: false,
       resolution: this.pixelRatio(),
       canvas: options.canvas,
-      preference: 'webgl',
+      preference: ['webgl', 'canvas'],
     });
     const renderer = this.app.renderer;
+    if (renderer.name === 'canvas') this.canvasEffects = new CanvasEffects();
     if ('gl' in renderer) {
       configureSwiftShaderBatching(renderer);
       // Pixi refreshes its hardware limits after a lost WebGL context returns.
@@ -374,7 +377,7 @@ export class PixiRenderer implements Renderer {
     this.applyStageSize();
     this.app.stage.addChild(this.world);
     this.overlay = new Overlay(this.app.stage);
-    // Clear to the stage color before loading so an opaque WebGL canvas does not show black.
+    // Clear to the stage color before loading costumes.
     this.app.canvas.style.background = options.background ?? '#ffffff';
     this.draw();
     if (options.parent && !options.canvas) {
@@ -1556,6 +1559,10 @@ export class PixiRenderer implements Renderer {
 
   private applyEffects(entity: Entity, view: EntityView): void {
     const { brightness, hsv, hue } = entity.effect;
+    if (this.canvasEffects) {
+      this.canvasEffects.apply(view.sprite!, effectMatrices(brightness, hsv, hue));
+      return;
+    }
     const old = view.effectValues;
     // Position and costume changes also sync the entity. Retain the existing
     // Pixi filters when their inputs have not changed.
@@ -2123,7 +2130,8 @@ export class PixiRenderer implements Renderer {
       }
     }
     const ink = usableColor(style.color) ?? { color: 0x000000, alpha: 1 };
-    const batched = straight === drawable && straight >= SEGMENT_FLOOR;
+    // CanvasRenderer has no Mesh pipe; keep its strokes on the Graphics path.
+    const batched = !this.canvasEffects && straight === drawable && straight >= SEGMENT_FLOOR;
     if (batched) {
       if (!group.segments) {
         group.segments = new SegmentBatch(group.node);
@@ -2183,7 +2191,9 @@ export class PixiRenderer implements Renderer {
     sprite.alpha = mark.alpha;
     sprite.visible = mark.visible;
     const matrices = effectMatrices(mark.brightness, mark.hsv, mark.hue);
-    if (matrices.length) {
+    if (this.canvasEffects) {
+      this.canvasEffects.apply(sprite, matrices);
+    } else if (matrices.length) {
       const filters = matrices.map(matrix => {
         const filter = new ColorMatrixFilter({ resolution: 'inherit', antialias: 'inherit' });
         filter.matrix = matrix as never;
