@@ -253,12 +253,12 @@ export interface FunctionScope {
 export interface CompileOptions {
   path?: string;
   assetDirs?: string[];
+  /** Repack an existing archive whose canonical temp/ media files are unchanged. */
+  preserveAssetPaths?: boolean;
   name?: string;
   readFile?: (file: string) => string;
   // Strict mode rejects errors and promotes notices; loose mode keeps valid statements.
   strict?: boolean;
-  cache?: CompileCache;
-  // false skips the checks that only produce diagnostics (semantic validation, risk notes, schema verification).
   /** Propagate and fold constants, then remove unreachable code from generated blocks. */
   optimize?: boolean;
   /** Store eligible hidden project variables in indexed lists. */
@@ -267,6 +267,8 @@ export interface CompileOptions {
   scalarBankMap?: boolean | 'embedded';
   /** Keep globals with these Entry names available to tools outside project scripts. */
   keepVariables?: readonly string[];
+  cache?: CompileCache;
+  // false skips the checks that only produce diagnostics (semantic validation, risk notes, schema verification).
   checks?: boolean;
   seed?: string;
   sources?: Map<string, string> | null;

@@ -10,22 +10,18 @@
 // - only the files: the carrying step alone; the result lists them in the
 //   form a project's pictures and sounds take.
 //
-// The editor's own file upload (/rest/picture/upload, /rest/sound/upload)
-// is not used: it turns PNGs into 8-bit ones and MP3s into 96 kb/s ones.
-// SVG pictures are the exception: the player loads the PNG that only the
-// editor's upload makes, so they go through /rest/picture/upload.
-// A name already on the server keeps its first file, and a different file
-// under it is silently dropped, so every name is checked before uploading
-// and a taken one is replaced by a name derived from the file's contents.
+// All transfers use .ent imports. SVG pictures include their player PNG.
+// Entry keeps its first file at a path, so check bytes before reusing it.
 
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { audioDuration, imageSize, makeTar } from '@entropy/compiler';
+import { audioDuration, entryMediaExtension, imageSize, makeTar } from '@entropy/compiler';
 import { findProjectEntry, readTar } from '@entropy/decompiler';
+import { blake3, xxhash128 } from 'hash-wasm';
 import { ENTRY, EntrySession, MEDIA_CDN } from './entry-session.ts';
 
 export type UploadTarget =
@@ -43,6 +39,7 @@ interface Media {
   bytes: Buffer;
   ext: string;           // without the dot
   name: string;          // the filename Entry will know it by
+  png?: Buffer;         // player copy of an SVG
 }
 
 export interface UploadOptions {
@@ -54,6 +51,8 @@ export interface UploadOptions {
   fetch?: typeof fetch;
   log?: (line: string) => void;
   backupDir?: string;
+  /** Set false to check the CDN again. A custom fetch has no default cache. */
+  verificationCache?: string | false;
 }
 
 const MAX_IMPORT_BYTES = 40 * 1024 * 1024;
@@ -124,14 +123,18 @@ export async function readInputs(inputs: string[], target: UploadTarget): Promis
     const bytes = await readFile(input);
     const ext = path.extname(input).slice(1).toLowerCase();
     const name = path.basename(input, path.extname(input));
-    const filename = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+    // Internal archive lookup only. The upload chooses the server path later.
+    const filename = createHash('sha256').update(bytes).digest('hex');
     const id = randomBytes(2).toString('hex');
     if (['png', 'jpg', 'jpeg', 'svg', 'webp', 'gif', 'bmp'].includes(ext)) {
       const size = imageSize(bytes);
       if (!size) throw new Error(`${input}: 그림 크기를 읽지 못했습니다.`);
       const member = `temp/${filename.slice(0, 2)}/${filename.slice(2, 4)}/image/${filename}.${ext}`;
       files.set(member, bytes);
-      pictures.push({ id, name, filename, fileurl: member, imageType: ext === 'jpeg' ? 'jpg' : ext,
+      const png = ext === 'svg' ? await readFile(input.replace(/\.svg$/i, '.png')).catch(() => undefined) : undefined;
+      const pngurl = png && member.replace(/\.svg$/, '.png');
+      if (png && pngurl) files.set(pngurl, png);
+      pictures.push({ id, name, filename, fileurl: member, pngurl, imageType: ext === 'jpeg' ? 'jpg' : ext,
         dimension: { width: size.width, height: size.height, scaleX: 1, scaleY: 1 } });
     } else if (['mp3', 'flac', 'ogg', 'wav', 'm4a', 'opus'].includes(ext)) {
       const member = `temp/${filename.slice(0, 2)}/${filename.slice(2, 4)}/sound/${filename}.${ext}`;
@@ -164,13 +167,18 @@ async function readJson(input: string): Promise<UploadSource> {
   for (const object of project.objects as Json[]) {
     const sprite = object?.sprite as Json | undefined;
     for (const record of [...(sprite?.pictures as Json[] ?? []), ...(sprite?.sounds as Json[] ?? [])]) {
-      const fileurl = typeof record?.fileurl === 'string' ? record.fileurl : '';
-      if (!fileurl || fileurl.startsWith('/') || /^[a-z]+:/i.test(fileurl) || fileurl.split(/[\\/]/).includes('..')) continue;
-      for (const root of roots) {
-        const bytes = await readFile(path.join(root, fileurl)).catch(() => undefined);
-        if (bytes) {
-          files.set(fileurl.replace(/^\.\//, ''), bytes);
-          break;
+      const urls = [record?.fileurl, record?.pngurl];
+      if (typeof record?.fileurl === 'string' && /\.svg$/i.test(record.fileurl)) {
+        urls.push(record.fileurl.replace(/\.svg$/i, '.png'));
+      }
+      for (const fileurl of urls) {
+        if (typeof fileurl !== 'string' || !fileurl || fileurl.startsWith('/') || /^[a-z]+:/i.test(fileurl) || fileurl.split(/[\\/]/).includes('..')) continue;
+        for (const root of roots) {
+          const bytes = await readFile(path.join(root, fileurl)).catch(() => undefined);
+          if (bytes) {
+            files.set(fileurl.replace(/^\.\//, ''), bytes);
+            break;
+          }
         }
       }
     }
@@ -242,17 +250,13 @@ export async function upload({ project, files }: UploadSource, options: UploadOp
   // holds these exact bytes.
   const pending: Media[] = [];
   const claimed = new Set<string>();
+  const cache = await openVerificationCache(options);
   for (const item of media) {
-    if (needsEditorUpload(item)) continue;
-    const state = await claimName(item, request, claimed);
+    const state = await claimName(item, request, claimed, cache);
     if (state === 'stored') result.reused.push(item.name); else pending.push(item);
   }
-  // Entry's player asks for the PNG of every SVG picture. Only the editor's
-  // own upload makes that PNG, so SVGs go there and the server names them.
-  const editor = media.filter(needsEditorUpload);
-  for (const item of editor) await uploadSvg(session, item, request, result);
   for (const item of media) applyName(item);
-  log(`엔트리에 이미 있는 파일 ${result.reused.length}개, 올릴 파일 ${pending.length + editor.length}개`);
+  log(`엔트리에 이미 있는 파일 ${result.reused.length}개, 올릴 파일 ${pending.length}개`);
 
   if (target.kind === 'new-project') {
     const name = typeof project.name === 'string' ? project.name : '작품';
@@ -269,13 +273,18 @@ export async function upload({ project, files }: UploadSource, options: UploadOp
   // The server answers before the CDN serves the files; confirm the bytes.
   for (const item of pending) {
     if (result.failed.some(line => line.startsWith(label(item)))) continue;
-    if (!await storedSame(item, request, 5)) result.failed.push(`${label(item)}: 서버에 원본과 같은 파일이 보이지 않습니다.`);
+    for (const file of mediaFiles(item)) {
+      if (!await storedSame(file, request, 5, cache)) result.failed.push(`${label(item)}: 서버에 원본과 같은 .${file.ext} 파일이 보이지 않습니다.`);
+    }
   }
 
   if (target.kind === 'project') {
     if (result.failed.length) throw new Error(`올리지 못한 파일이 있어 작품을 덮어쓰지 않았습니다.\n${result.failed.join('\n')}`);
     // Saved projects name files by filename alone, like the editor's save.
-    for (const item of media) for (const record of item.records) record.fileurl = null;
+    for (const item of media) for (const record of item.records) {
+      record.fileurl = null;
+      if (item.png) delete record.pngurl;
+    }
     const variables: Json = { id: target.id };
     for (const field of PROJECT_FIELDS) if (project[field] !== undefined) variables[field] = project[field];
     const data = await session.graphql<{ updateProject?: { status?: number; result?: { id?: string } } }>(
@@ -284,7 +293,10 @@ export async function upload({ project, files }: UploadSource, options: UploadOp
     result.project = target.id;
   }
   for (const item of media) {
-    (item.kind === 'picture' ? result.pictures : result.sounds).push({ ...item.records[0], fileurl: storedPath(item) });
+    (item.kind === 'picture' ? result.pictures : result.sounds).push({
+      ...item.records[0], fileurl: storedPath(item),
+      ...(item.png ? { pngurl: storedPath({ ...item, ext: 'png' }) } : {}),
+    });
   }
   return result;
 }
@@ -373,29 +385,32 @@ async function collectMedia(project: Json, files: Map<string, Buffer>, sounds: '
           remote.push({ kind, record, where });
           continue;
         }
-        const key = kind + createHash('sha256').update(found.bytes).digest('hex') + found.ext;
+        let png: Buffer | undefined;
+        if (kind === 'picture' && found.ext === 'svg') {
+          const pngurl = typeof record.pngurl === 'string' ? archiveMember(record.pngurl) : '';
+          png = files.get(pngurl) ?? files.get(found.path.replace(/\.svg$/i, '.png'));
+          if (!png?.length) throw new Error(`${where}: SVG와 같은 이름의 PNG를 .ent에 넣으세요.`);
+        }
+        // Entry stores sound files under .mp3 and accepts unchanged WebP under .png.
+        const ext = kind === 'sound' ? 'mp3' : found.ext === 'jpeg' ? 'jpg' : entryMediaExtension(`.${found.ext}`).slice(1);
+        const key = [kind, ext, digest(found.bytes), png ? digest(png) : ''].join(':');
         const shared = byContent.get(key);
         if (shared) {
           shared.records.push(record);
           continue;
         }
-        let { bytes, ext } = found;
+        let { bytes } = found;
         if (kind === 'sound') {
           const format = soundFormat(bytes);
           if (format !== 'mp3') {
             if (sounds === 'mp3') {
               bytes = await toMp3(bytes);
-            } else {
+            } else if (format !== 'OGG') {
               warnings.push(`${where}: ${format} 소리를 그대로 .mp3 이름으로 올립니다. 크롬과 파이어폭스는 재생하지만 사파리는 확인하지 않았습니다.`);
             }
           }
-          // Entry's server stores only sounds named .mp3.
-          ext = 'mp3';
-        } else if (ext === 'jpeg') {
-          ext = 'jpg';
         }
-        const item: Media = { kind, records: [record], bytes, ext, name: String(record.filename) };
-        if (!/^[a-z0-9]{4,64}$/i.test(item.name)) item.name = contentName(item.bytes, 0);
+        const item: Media = { kind, records: [record], bytes, ext, name: record.filename, png };
         byContent.set(key, item);
         media.push(item);
       }
@@ -404,15 +419,21 @@ async function collectMedia(project: Json, files: Map<string, Buffer>, sounds: '
   return media;
 }
 
-function memberFor(record: Json, kind: Kind, files: Map<string, Buffer>): { bytes: Buffer; ext: string } | undefined {
+function archiveMember(url: string): string {
+  return url.replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+function memberFor(record: Json, kind: Kind, files: Map<string, Buffer>): { bytes: Buffer; ext: string; path: string } | undefined {
   const filename = String(record.filename);
-  const fileurl = typeof record.fileurl === 'string' ? record.fileurl.replace(/^\.\//, '').replace(/^\/+/, '') : '';
+  const fileurl = typeof record.fileurl === 'string' ? archiveMember(record.fileurl) : '';
   const extOf = (path: string) => /\.([a-z0-9]{1,8})$/i.exec(path)?.[1]?.toLowerCase();
-  if (fileurl && files.has(fileurl)) return { bytes: files.get(fileurl)!, ext: extOf(fileurl) ?? defaultExt(record, kind) };
+  if (fileurl && files.has(fileurl)) return { bytes: files.get(fileurl)!, ext: extOf(fileurl) ?? defaultExt(record, kind), path: fileurl };
   const folder = kind === 'picture' ? 'image' : 'sound';
   for (const [path, bytes] of files) {
     const base = path.split('/').at(-1) ?? '';
-    if (path.includes(`/${folder}/`) && base.startsWith(filename + '.')) return { bytes, ext: extOf(base) ?? defaultExt(record, kind) };
+    if (!path.includes(`/${folder}/`) || !base.startsWith(filename + '.')) continue;
+    const ext = extOf(base) ?? defaultExt(record, kind);
+    if (record.imageType !== 'svg' || ext === 'svg') return { bytes, ext, path };
   }
   return undefined;
 }
@@ -444,9 +465,50 @@ function toMp3(bytes: Buffer): Promise<Buffer> {
   });
 }
 
-function contentName(bytes: Buffer, attempt: number): string {
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  return attempt === 0 ? digest.slice(0, 32) : digest.slice(32, 64);
+function digest(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+interface VerificationCache {
+  known: Set<string>;
+  remember(key: string): Promise<void>;
+}
+
+async function openVerificationCache(options: UploadOptions): Promise<VerificationCache> {
+  const known = new Set<string>();
+  let file = options.verificationCache ?? (options.fetch ? false : path.join(
+    process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'entropy', 'entry-assets-v1.jsonl'));
+  const disable = (error: unknown) => {
+    (options.log ?? console.error)(`에셋 확인 캐시를 사용할 수 없습니다. ${error instanceof Error ? error.message : String(error)}`);
+    file = false;
+  };
+  if (file) {
+    try {
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      const rows = await readFile(file, 'utf-8').catch(error => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+      });
+      for (const line of rows.split('\n')) {
+        if (line) known.add(line);
+      }
+    } catch (error) {
+      disable(error);
+    }
+  }
+  return {
+    known,
+    async remember(key) {
+      if (known.has(key)) return;
+      // A leading newline isolates a partial entry left by an interruption.
+      if (file) await appendFile(file, `\n${key}\n`, { mode: 0o600 }).catch(disable);
+      known.add(key);
+    },
+  };
+}
+
+function verificationKey(item: Media): string {
+  return JSON.stringify([MEDIA_CDN + storedPath(item), item.bytes.length, digest(item.bytes)]);
 }
 
 function storedPath(item: Media): string {
@@ -456,79 +518,68 @@ function storedPath(item: Media): string {
     : `/uploads/${name.slice(0, 2)}/${name.slice(2, 4)}/${name}.${item.ext}`;
 }
 
-function needsEditorUpload(item: Media): boolean {
-  return item.kind === 'picture' && item.ext === 'svg';
-}
-
-/** The filename in the reply of /rest/picture/upload, whichever shape it has. */
-export function uploadedFilename(response: unknown): string | undefined {
-  const rows = Array.isArray(response) ? response : (response as { uploads?: unknown })?.uploads ?? [response];
-  const row = (Array.isArray(rows) ? rows[0] : undefined) as { filename?: unknown } | undefined;
-  const name = row?.filename;
-  return typeof name === 'string' && /^[a-z0-9]{4,64}$/i.test(name) ? name : undefined;
-}
-
-/** Uploads an SVG through the editor and waits until both .svg and .png are served. */
-async function uploadSvg(session: EntrySession, item: Media, request: typeof fetch, result: UploadResult): Promise<void> {
-  const form = new FormData();
-  form.set('type', 'user');
-  form.set('uploadFile0', new File([new Uint8Array(item.bytes)], `${String(item.records[0]!.name ?? 'image').replace(/[\\/]/g, '_')}.svg`, { type: 'image/svg+xml' }));
-  let filename: string | undefined;
-  try {
-    filename = uploadedFilename(await session.upload('/rest/picture/upload', form));
-  } catch (error) {
-    result.failed.push(`${label(item)}: ${error instanceof Error ? error.message : error}`);
-    return;
-  }
-  if (!filename) {
-    result.failed.push(`${label(item)}: 엔트리가 올린 파일의 이름을 돌려주지 않았습니다.`);
-    return;
-  }
-  item.name = filename;
-  if (!await storedSame(item, request, 5)) result.failed.push(`${label(item)}: 서버에 올린 SVG가 보이지 않습니다.`);
-  if (!await mediaServed({ ...item, ext: 'png' }, request, 5)) result.failed.push(`${label(item)}: 엔트리가 PNG를 만들지 않았습니다.`);
-}
-
-async function mediaServed(item: Media, request: typeof fetch, attempts: number): Promise<boolean> {
-  for (let attempt = 1; ; attempt++) {
-    const response = await fetchMedia(item, request, 'HEAD');
-    await response.body?.cancel().catch(() => {});
-    if (response.ok) return true;
-    if (attempt >= attempts) return false;
-    await new Promise(resolve => setTimeout(resolve, attempt * 1000));
-  }
+function mediaFiles(item: Media): Media[] {
+  return item.png ? [item, { ...item, ext: 'png', bytes: item.png, png: undefined }] : [item];
 }
 
 /** Leaves `item.name` free or holding these bytes; returns which. */
-async function claimName(item: Media, request: typeof fetch, claimed: Set<string>): Promise<'free' | 'stored'> {
-  const candidates = [item.name, contentName(item.bytes, 0), contentName(item.bytes, 1)];
-  for (const name of [...new Set(candidates)]) {
-    // Two different files of this .ent may share a name; only one can have it.
-    if (claimed.has(name)) continue;
+async function claimName(item: Media, request: typeof fetch, claimed: Set<string>, cache: VerificationCache): Promise<'free' | 'stored'> {
+  const original = item.name;
+  async function* candidates() {
+    if (/^[a-z0-9]{4,64}$/i.test(original)) yield { name: original, reuseOnly: true };
+    yield { name: await xxhash128(item.bytes), reuseOnly: false };
+    yield { name: await blake3(item.bytes), reuseOnly: false };
+    for (let attempt = 0; attempt < 8; attempt++) {
+      yield { name: randomBytes(16).toString('hex'), reuseOnly: false };
+    }
+  }
+  const checked = new Map<string, 'free' | 'stored' | 'taken'>();
+  for await (const { name, reuseOnly } of candidates()) {
+    const reservation = name.toLowerCase();
+    if (claimed.has(reservation)) continue;
     item.name = name;
-    const state = await serverState(item, request);
-    if (state !== 'taken') {
-      claimed.add(name);
+    let state = checked.get(name);
+    if (!state) {
+      state = await serverState(item, request, cache);
+      checked.set(name, state);
+    }
+    if (state === 'stored' || (state === 'free' && !reuseOnly)) {
+      claimed.add(reservation);
       return state;
     }
   }
   throw new Error(`${label(item)}: 쓸 수 있는 파일 이름을 찾지 못했습니다.`);
 }
 
-async function serverState(item: Media, request: typeof fetch): Promise<'free' | 'stored' | 'taken'> {
-  const response = await fetchMedia(item, request, 'HEAD');
-  if (response.status === 404) return 'free';
-  if (!response.ok) throw new Error(`${label(item)}: 서버의 파일을 확인하지 못했습니다 (HTTP ${response.status}).`);
-  if (item.ext !== 'svg' && Number(response.headers.get('content-length')) !== item.bytes.length) return 'taken';
-  return await storedSame(item, request, 1) ? 'stored' : 'taken';
+async function serverState(item: Media, request: typeof fetch, cache: VerificationCache): Promise<'free' | 'stored' | 'taken'> {
+  let state: 'free' | 'stored' = 'stored';
+  for (const file of mediaFiles(item)) {
+    const key = verificationKey(file);
+    if (cache.known.has(key)) continue;
+    const response = await fetchMedia(file, request, 'HEAD');
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 404) {
+      state = 'free';
+      continue;
+    }
+    if (!response.ok) throw new Error(`${label(item)}: 서버의 파일을 확인하지 못했습니다 (HTTP ${response.status}).`);
+    const length = response.headers.get('content-length');
+    if (file.ext !== 'svg' && length !== null && !response.headers.has('content-encoding') && Number(length) !== file.bytes.length) return 'taken';
+    if (!await storedSame(file, request, 1, cache, key)) return 'taken';
+  }
+  return state;
 }
 
-async function storedSame(item: Media, request: typeof fetch, attempts: number): Promise<boolean> {
+async function storedSame(item: Media, request: typeof fetch, attempts: number, cache: VerificationCache, key = verificationKey(item)): Promise<boolean> {
+  if (cache.known.has(key)) return true;
   for (let attempt = 1; ; attempt++) {
     const response = await fetchMedia(item, request, 'GET');
     if (response.ok) {
       const bytes = Buffer.from(await response.arrayBuffer());
-      if (sameMedia(item, bytes)) return true;
+      if (sameMedia(item, bytes)) {
+        await cache.remember(key);
+        return true;
+      }
     } else {
       await response.body?.cancel().catch(() => {});
     }
@@ -575,12 +626,13 @@ function applyName(item: Media): void {
     record.fileurl = archivePath(item);
     if (item.kind === 'sound') record.ext = '.' + item.ext;
     else record.imageType = item.ext;
+    if (item.png) record.pngurl = archivePath({ ...item, ext: 'png' });
     delete record.thumbUrl;
   }
 }
 
 function importForm(project: Json, media: Media[], name: string): FormData {
-  const files = media.map(item => ({ name: archivePath(item), data: item.bytes }));
+  const files = media.flatMap(mediaFiles).map(item => ({ name: archivePath(item), data: item.bytes }));
   const tar = makeTar([{ name: 'temp/project.json', data: Buffer.from(JSON.stringify(project)) }, ...files]);
   const form = new FormData();
   form.append('projects', new File([new Uint8Array(gzipSync(tar))], name, { type: 'application/octet-stream' }));
@@ -608,9 +660,10 @@ function* batches(media: Media[]): Generator<Media[]> {
   let batch: Media[] = [];
   let size = 0;
   for (const item of media) {
-    if (batch.length && size + item.bytes.length > MAX_IMPORT_BYTES) { yield batch; batch = []; size = 0; }
+    const bytes = item.bytes.length + (item.png?.length ?? 0);
+    if (batch.length && size + bytes > MAX_IMPORT_BYTES) { yield batch; batch = []; size = 0; }
     batch.push(item);
-    size += item.bytes.length;
+    size += bytes;
   }
   if (batch.length) yield batch;
 }

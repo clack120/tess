@@ -28,6 +28,7 @@
     "@entropy/decompiler": "workspace:*",
     "@entropy/parser": "workspace:*",
     "@entropy/player": "workspace:*",
-    "@entropy/vm": "workspace:*"
+    "@entropy/vm": "workspace:*",
+    "hash-wasm": "4.12.0"
   }
 }

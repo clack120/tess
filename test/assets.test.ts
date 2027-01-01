@@ -92,6 +92,20 @@ test('PNG 헤더에서 원본 크기를 읽는다 (회귀)', () => {
   assert.deepEqual(imageSize(bytes), { width: 220, height: 350 });
 });
 
+const webp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvBgABEAdQqKLUsoCBiOh/AAA=', 'base64');
+
+test('WebP 의 VP8, VP8L, VP8X 크기와 잘린 헤더를 처리한다', () => {
+  const lossless = Buffer.from(webp);
+  assert.deepEqual(imageSize(lossless), { width: 7, height: 5 });
+
+  const lossy = Buffer.from('524946461600000057454250565038200a0000000000009d012a07000500', 'hex');
+  assert.deepEqual(imageSize(lossy), { width: 7, height: 5 });
+
+  const extended = Buffer.from('5249464620000000574542504a554e4b010000000000565038580a00000010000000010203040506', 'hex');
+  assert.deepEqual(imageSize(extended), { width: 0x030202, height: 0x060505 });
+  assert.equal(imageSize(extended.subarray(0, -1)), null);
+});
+
 test('SVG 는 viewBox 에서 원본 크기를 읽는다', () => {
   const svg = Buffer.from(
     '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 490"></svg>',
@@ -247,6 +261,52 @@ end`;
   assert.ok(names.includes('temp/project.json'));
 });
 
+test('.ent 는 WebP와 Ogg 원본 바이트를 .png와 .mp3 경로에 담는다', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entropy-media-paths-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ogg = Buffer.alloc(48);
+  ogg.write('OggS');
+  ogg.writeBigUInt64LE(120_000n, 6);
+  ogg.write('\x01vorbis', 28, 'latin1');
+  ogg.writeUInt32LE(48_000, 40);
+  fs.writeFileSync(path.join(dir, 'picture.webp'), webp);
+  fs.writeFileSync(path.join(dir, 'voice.ogg'), ogg);
+
+  const result = compileProject(`object "media":
+  costume picture "picture.webp"
+  sound voice "voice.ogg"
+end`, { path: path.join(dir, 'main.etp') });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings, []);
+  const entries = await readTar(await makeEntryBundle(result.project!, result.assets));
+  const { pictures: [picture], sounds: [sound] } = result.project!.objects[0]!.sprite;
+  assert.equal(picture!.imageType, 'png');
+  assert.deepEqual(picture!.dimension, { width: 7, height: 5 });
+  assert.match(picture!.fileurl, /\.png$/);
+  assert.equal(sound!.ext, '.mp3');
+  assert.equal(sound!.duration, 2.5);
+  assert.match(sound!.fileurl, /\.mp3$/);
+  assert.deepEqual(Buffer.from(entries.find(entry => entry.name === picture!.fileurl)!.data), webp);
+  assert.deepEqual(Buffer.from(entries.find(entry => entry.name === sound!.fileurl)!.data), ogg);
+  assert.equal(audioDuration(ogg, '.mp3'), 2.5);
+});
+
+test('repacking can retain canonical archive paths with actual media', () => {
+  const image = 'temp/aa/bb/image/aabbcc.png';
+  const other = 'temp/xx/yy/image/aabbcc.png';
+  const result = compileProject(`object "o":
+  costume first_ "${image}" size 1 1
+  costume second_ "${other}" size 1 1
+end`, { path: '/entry.etp', preserveAssetPaths: true, host: {
+    resolve: path.resolve, isFile: () => true, readFile: () => new Uint8Array(24), readText: () => null,
+  } });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.assets.length, 2);
+  assert.equal(result.assets[0]!.target, image);
+  assert.notEqual(result.assets[1]!.target, image);
+  assert.notEqual(result.assets[1]!.target, other);
+});
+
 test('missing archive assets and empty sounds keep stable paths', () => {
   const image = 'temp/aa/bb/image/aabbcc.png';
   const compiled = compileProject(`object "o":
@@ -259,6 +319,7 @@ end`);
   assert.equal(compiled.project!.objects[0]!.sprite.sounds[0]!.fileurl, '');
   assert.equal(compiled.project!.objects[0]!.sprite.sounds[0]!.filename, '');
   assert.equal(compiled.project!.objects[0]!.sprite.sounds[0]!.duration, 0);
+  assert.equal(compiled.project!.objects[0]!.sprite.sounds[0]!.ext, '.mp3');
 });
 
 test('TAR 은 긴 경로·gzip·pax 이름을 읽고 쓴다', async () => {

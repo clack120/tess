@@ -15,6 +15,8 @@ bun entropy build examples/all_blocks.etp -o blocks.ent
 
 `build` 결과는 Entropy 확장 없이 Entry의 **불러오기 → 오프라인 작품 불러오기**로 실행할 수 있는 표준 `.ent`입니다.
 
+WebP 그림과 Ogg 소리는 원본 바이트를 유지한 채 `.ent`의 `.png`, `.mp3` 경로에 담깁니다. `upload --mp3`를 지정하면 소리를 MP3로 변환합니다.
+
 기존 작품을 편집하려면 디컴파일한 `entry.etp`부터 여세요. 전역 선언·함수·장면·오브젝트는 `use`로 연결된 별도 `.etp` 파일로 나뉩니다.
 
 ```bash

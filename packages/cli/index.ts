@@ -73,10 +73,9 @@ import { serveProject } from "@entropy/player";
 import { serveVm } from "@entropy/vm";
 import * as out from "./src/output.ts";
 
-const UPLOAD_USAGE = `사용법: entropy upload <작품.ent|.json|.etp | 그림·소리 파일...> <올릴 곳> [--mp3] [-o 결과.json]
+const UPLOAD_USAGE = `사용법: entropy upload <작품.ent|.json|.etp | 그림·소리 파일...> <올릴 곳> [--mp3] [--recheck-assets] [-o 결과.json]
 
-엔트리에 그림과 소리를 원본 그대로 올립니다. 에디터의 '파일 올리기'와 달리
-PNG를 8비트로, MP3를 96kb/s로 바꾸지 않습니다.
+그림과 소리를 .ent에 넣어 원본 그대로 올립니다. SVG에는 같은 이름의 PNG가 필요합니다.
 
 올릴 곳 (하나를 고릅니다)
   --create-new-project      작품 파일로 새 비공개 작품을 만듭니다.
@@ -97,6 +96,7 @@ PNG를 8비트로, MP3를 96kb/s로 바꾸지 않습니다.
                             바꿔 올립니다. 빼면 원본을 그대로 .mp3 이름으로 올립니다.
                             엔트리는 .mp3 이름의 소리만 저장하기 때문입니다. 원본 FLAC은
                             크롬·파이어폭스에서 재생을 확인했고 사파리는 확인하지 않았습니다.
+  --recheck-assets          캐시를 건너뛰고 엔트리에 있는 파일의 바이트를 다시 확인합니다.
   -o <파일>                  결과 JSON을 저장합니다.
 
 로그인: ENTRY_USERNAME, ENTRY_PASSWORD 환경 변수
@@ -827,11 +827,13 @@ async function main(argv: string[]): Promise<number | null> {
     const targets: string[] = [];
     let projectId: string | undefined;
     let mp3 = false;
+    let verificationCache: false | undefined;
     for (let i = 1; i < rest.length; i++) {
       const arg = rest[i]!;
       if (arg === "--create-new-project" || arg === "--only-raw-assets") targets.push(arg);
       else if (arg === "--project-id") { targets.push(arg); projectId = rest[++i]; }
       else if (arg === "--mp3") mp3 = true;
+      else if (arg === "--recheck-assets") verificationCache = false;
       else if (arg.startsWith("-")) { console.error(`알 수 없는 옵션: ${arg}\n\n${UPLOAD_USAGE}`); return 2; }
       else inputs.push(arg);
     }
@@ -850,9 +852,9 @@ async function main(argv: string[]): Promise<number | null> {
       const label = path.basename(file);
       const result = compileProject(fs.readFileSync(file, "utf-8"), {
         path: file, assetDirs: assetDirsFor(file, options), name: options.name, strict: options.strict,
+        optimize: options.optimize, scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap, keepVariables: options.keepVariables,
       });
       out.report(label, result.warnings, "경고");
-        optimize: options.optimize, scalarBanks: options.scalarBanks, scalarBankMap: options.scalarBankMap, keepVariables: options.keepVariables,
       if (!result.ok || !result.project) {
         out.report(label, result.errors, "에러");
         console.error(`${label}: 에러 ${result.errors.length}개로 인해 올리지 않았습니다.`);
@@ -865,6 +867,7 @@ async function main(argv: string[]): Promise<number | null> {
         : targets[0] === "--only-raw-assets" ? { kind: "files-only" }
         : { kind: "project", id: id! },
       mp3,
+      verificationCache,
       out: options.out,
     });
   }

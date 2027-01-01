@@ -20,6 +20,6 @@ export { makeEntryBundle, makeTar } from "./src/bundle.ts";
 export { scalarBankNames } from "./src/optimize.ts";
 export { verifyEntryProject } from "./src/verify.ts";
 export { BLOCK_PARAM_COUNTS } from "./src/block-params.ts";
-export { assetFilename, fileUrlFor, imageSize, makeAsset } from "./src/assets.ts";
+export { assetFilename, entryMediaExtension, fileUrlFor, imageSize, makeAsset } from "./src/assets.ts";
 export { audioDuration } from "./src/audio.ts";
 export type * from "./src/types.ts";

@@ -13,12 +13,12 @@ export function audioDuration(bytes: Uint8Array, ext: string): number | null {
 }
 
 function measure(bytes: Uint8Array, ext: string): number | null {
+  // Entry may store unchanged Ogg bytes under an .mp3 path.
+  if (ext === '.ogg' || latin1(bytes, 0, 4) === 'OggS') return oggDuration(bytes);
   if (ext === '.wav') return wavDuration(bytes);
-  if (ext === '.ogg') return oggDuration(bytes);
   if (ext === '.m4a' || ext === '.mp4') return mp4Duration(bytes);
   if (ext === '.mp3') return mp3Duration(bytes);
   if (bytes.length > 12 && latin1(bytes, 0, 4) === 'RIFF') return wavDuration(bytes);
-  if (bytes.length > 4 && latin1(bytes, 0, 4) === 'OggS') return oggDuration(bytes);
   return mp3Duration(bytes);
 }
 
